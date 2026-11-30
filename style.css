@@ -50,7 +50,11 @@ button {touch-action:manipulation}
 .play-bar h1 {margin:0;font:600 1.32rem/1.4 var(--serif)}
 .play-field {position:relative;min-height:0;flex:1;isolation:isolate;background:#e9dfd6}
 .play-field canvas {display:block;height:100%;width:100%;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
-.play-foot {flex:none;min-height:max(10px,env(safe-area-inset-bottom));background:var(--paper)}
+.play-foot {flex:none;display:grid;grid-template-columns:auto minmax(0,1fr) 4.8ch;align-items:center;gap:clamp(.65rem,3vw,1rem);padding:2px clamp(1rem,5vw,1.5rem) max(2px,env(safe-area-inset-bottom));background:var(--paper);border-top:1px solid var(--line);font-size:.875rem}
+.play-foot label {font-weight:600}
+.play-foot input {width:100%;height:44px;margin:0;accent-color:var(--wine);touch-action:none;cursor:pointer}
+.play-foot input:focus-visible {outline:2px solid var(--wine);outline-offset:2px;border-radius:4px}
+.play-foot output {font-variant-numeric:tabular-nums;text-align:right;color:var(--muted)}
 .completion {position:absolute;inset:auto 1rem max(1.3rem,env(safe-area-inset-bottom));padding:1.1rem;background:#faf7efed;border:1px solid var(--line);border-radius:8px;box-shadow:0 5px 28px #33281f3a;text-align:center}
 .completion p {margin:0 0 .85rem;font:600 1.22rem var(--serif)}
 .completion div {display:flex;justify-content:center;gap:.6rem}

@@ -167,18 +167,27 @@ export function mountDrawer(container, { pieces = [], onUpdate, onBack }) {
       return cached;
     }
     if (cached) forgetChip(p.id);
-    const bitmap = document.createElement('canvas');
     const sy = sx * sprite.naturalHeight / size;
     const left = Math.floor(g.u0 * sx), top = Math.floor(g.v0 * sy);
-    bitmap.width = Math.max(1, Math.ceil(g.u1 * sx) - left);
-    bitmap.height = Math.max(1, Math.ceil(g.v1 * sy) - top);
-    const pen = bitmap.getContext('2d');
-    pen.setTransform(sx, 0, 0, sy, -left, -top);
-    pen.clip(g.path); pen.drawImage(sprite, 0, 0, 1, 1);
+    const cropLayer = layer => {
+      const tile = document.createElement('canvas');
+      tile.width = Math.max(1, Math.ceil(g.u1 * sx) - left);
+      tile.height = Math.max(1, Math.ceil(g.v1 * sy) - top);
+      const pen = tile.getContext('2d');
+      pen.setTransform(sx, 0, 0, sy, -left, -top);
+      pen.clip(g.path); pen.drawImage(layer, 0, 0, 1, 1);
+      return tile;
+    };
+    // Crop the stage's original relief, keeping the same individual scales and
+    // thickness at the same UV even after this piece tears or gets enlarged.
+    const material = prepareCrustRelief(sprite, false, Number(p.stageId));
+    const relief = {top:cropLayer(material.top), lower:cropLayer(material.lower),
+      middle:cropLayer(material.middle), upper:cropLayer(material.upper)};
+    const bitmap = relief.top;
     const w = bitmap.width / sx * g.w;
     const h = bitmap.height / sy * g.h;
     const processed = {
-      bitmap, sampleWidth:sx, relief:prepareCrustRelief(bitmap),
+      bitmap, sampleWidth:sx, relief,
       bounds:{x:(left / sx - g.uc) * g.w, y:(top / sy - g.vc) * g.h, w, h},
       depth:Math.min(crustDepthPx(g.w, Number(p.stageId)), Math.min(w, h) * 0.19)
     };

@@ -79,11 +79,20 @@ function play(stage, demo) {
     <h1>${demo ? 'かさぶた' : String(stage.id).padStart(2,'0')+'　'+stage.name}</h1>
     ${demo ? '<button id="skip" type="button">スキップ</button>' : '<button id="reset" type="button">リセット</button>'}</header>
     <div class="play-field"><canvas aria-label="${demo ? '二本指の操作案内' : stage.name+'のかさぶたとピンセット'}"></canvas></div>
-    <div class="play-foot"></div></section>`;
+    <footer class="play-foot"><label for="play-zoom">倍率</label>
+    <input type="range" id="play-zoom" min="100" max="500" step="5" value="100" aria-valuetext="100%">
+    <output for="play-zoom" aria-hidden="true">100%</output></footer></section>`;
   app.querySelector('#back').onclick = () => closeScreen(demo ? 'home' : 'stages');
   if (demo) app.querySelector('#skip').onclick = () => closeScreen('stages');
   else app.querySelector('#reset').onclick = () => resetDialog(stage);
   const field = app.querySelector('.play-field');
+  const zoomInput = app.querySelector('#play-zoom');
+  const zoomValue = app.querySelector('.play-foot output');
+  zoomInput.oninput = () => {
+    const value = zoomInput.value + '%';
+    zoomValue.value = value;
+    zoomInput.setAttribute('aria-valuetext', value);
+  };
   function completed() {
     if (key !== renderKey || demo || field.querySelector('.completion')) return;
     const card = document.createElement('section');
@@ -99,7 +108,7 @@ function play(stage, demo) {
     field.append(card);
   }
   cleanup = mountPlay(field.querySelector('canvas'), {
-    stage, saved, demo,
+    stage, saved, demo, zoomInput,
     onChange(snapshot, fragments = []) {
       if (!demo && key === renderKey) store.savePlay(stage.id, snapshot, fragments, run);
     },

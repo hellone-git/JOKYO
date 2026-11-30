@@ -3,7 +3,7 @@
 export const CLOSED_SPACING = 117;
 export const REST_SPACING = 154;
 export const MAX_SPACING = 189;
-export const FINGER_OFFSET = 194;
+export const FINGER_OFFSET = 156;
 const CLOSED_TOLERANCE = 5;
 const MIN_DIRECTION_SPACING = 11;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -152,11 +152,11 @@ function metalLight(n,material) {
 }
 
 function shoulderRadius(spacing,resting) {
-  if(resting)return FINGER_OFFSET*.108;
+  if(resting)return 21;
   // The pads span several centimetres on the glass. Only the change in pad
   // spacing opens the sprung steel; a closed instrument retains its narrow body.
   const change=spacing-CLOSED_SPACING;
-  return Math.max(5,FINGER_OFFSET*.102 + change*(change>0?.21:.115));
+  return Math.max(5,19.8 + change*(change>0?.21:.115));
 }
 
 function solidGeometry(spacing,reach,rotation,resting) {
@@ -165,11 +165,13 @@ function solidGeometry(spacing,reach,rotation,resting) {
   const grip=gripForSpacing(spacing);
   const half=shoulderRadius(spacing,resting);
   const gap=jawGapForSpacing(spacing)*(resting?.17:1);
-  const flex=resting?0:Math.max(0,grip-1)*FINGER_OFFSET*.135;
-  const heelRadius=resting?half*.67:clamp(FINGER_OFFSET*.073+(spacing-CLOSED_SPACING)*.022,11.7,17);
-  const tailLength=FINGER_OFFSET*(resting?.55:.52);
-  const height=FINGER_OFFSET*(resting?.172:.146);
-  const gauge=FINGER_OFFSET*.0084;
+  const flex=resting?0:Math.max(0,grip-1)*26.2;
+  const heelRadius=resting?half*.67:clamp(14.2+(spacing-CLOSED_SPACING)*.022,11.7,17);
+  // Moving the contact band toward the jaws does not shorten the actual steel.
+  // Only a grip at the edge of the screen compresses the front projection.
+  const tailLength=(resting?301:295)-FINGER_OFFSET;
+  const height=resting?33.4:28.3;
+  const gauge=1.63;
   const stations=[];
   const front=(side,t)=>{
     const root=gap*.5+.17;

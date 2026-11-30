@@ -2,58 +2,118 @@
 // photograph so a fragment keeps the same highlights and texture at every zoom.
 export function crustDepthPx(span, seed=1) {
   const thickness=[1,.98,.85,1.09,.89,1.18,1.05,.83,.91,.77][(Math.max(1,seed)-1)%10];
-  return Math.max(1.18,Math.min(12,span*.033*(thickness||1)+.18));
+  return Math.max(.42,span*.031*(thickness||1));
 }
 
 function surface(w,h) {
   const c=document.createElement('canvas');c.width=w;c.height=h;return c;
 }
 
-let playMaterial=null;
-export function prepareCrustRelief(bitmap, forPlay=false) {
-  const w=bitmap.width,h=bitmap.height;
-  const top=surface(w,h),lower=surface(w,h),middle=surface(w,h),upper=surface(w,h);
-  const ctx=top.getContext('2d',{willReadFrequently:true});
-  ctx.drawImage(bitmap,0,0,w,h);
-  const source=ctx.getImageData(0,0,w,h),rgba=source.data;
-  const lc=lower.getContext('2d'),mc=middle.getContext('2d'),uc=upper.getContext('2d');
-  const bottom=lc.createImageData(w,h),core=mc.createImageData(w,h),lip=uc.createImageData(w,h);
-  const distance=new Float32Array(w*h);
-  const radius=Math.max(2.1,Math.min(w,h)*.036);
-  for(let y=0,i=0;y<h;y++)for(let x=0;x<w;x++,i++) {
-    if(rgba[i*4+3]<48)continue;
-    // Distance to the transparent perimeter, including the sides of a tight crop.
-    distance[i]=Math.min(radius,1+Math.min(x,y,w-1-x,h-1-y),
-      x?distance[i-1]+1:1,y?distance[i-w]+1:1,
-      x&&y?distance[i-w-1]+1.414:1);
+const limit=(n,a,b)=>Math.max(a,Math.min(b,n));
+const smooth=n=>{n=limit(n,0,1);return n*n*(3-2*n);};
+
+// Heights are fractions of the local crust thickness, measured in material UVs.
+// The same field supplies micro-surface normals and the depths of the cut walls.
+function heightField(rgba,w,h,seed) {
+  const len=w*h,field=new Float32Array(len),distance=new Float32Array(len);
+  const short=Math.min(w,h),edgeSpan=Math.max(2.5,short*.043);
+  for(let y=0,i=0;y<h;y++)for(let x=0;x<w;x++,i++){
+    if(rgba[4*i+3]<36)continue;
+    distance[i]=Math.min(edgeSpan,1+Math.min(x,y,w-1-x,h-1-y),
+      x?distance[i-1]+1:1,y?distance[i-w]+1:1,x&&y?distance[i-w-1]+1.414:1);
   }
   for(let y=h-1;y>=0;y--)for(let x=w-1;x>=0;x--){
     const i=y*w+x;
-    distance[i]=Math.min(distance[i],x+1<w?distance[i+1]+1:1,
-      y+1<h?distance[i+w]+1:1,x+1<w&&y+1<h?distance[i+w+1]+1.414:1);
+    distance[i]=Math.min(distance[i],x+1<w?distance[i+1]+1:1,y+1<h?distance[i+w]+1:1,
+      x+1<w&&y+1<h?distance[i+w+1]+1.414:1);
   }
+  let state=(seed+1)*116437;
+  const lattice=new Float32Array(64*64);
+  for(let k=0;k<lattice.length;k++){
+    state=(Math.imul(1664525,state)+1013904223)>>>0;lattice[k]=state/4294967296;
+  }
+  const noise=(x,y)=>{
+    const j=Math.floor(x),k=Math.floor(y),u=smooth(x-j),v=smooth(y-k);
+    const ix=j&63,nx=(j+1)&63,iy=(k&63)*64,ny=((k+1)&63)*64;
+    const a=lattice[iy+ix],b=lattice[ny+ix];
+    return (a+(lattice[iy+nx]-a)*u)*(1-v)+(b+(lattice[ny+nx]-b)*u)*v;
+  };
+  const frequ=[9,7,13,9,8,5.8,7,14,11,10][(seed-1)%10]||9;
+  const span=Math.max(w,h)/frequ,granule=Math.max(1.5,short*.008);
+  const angle=seed*1.83,cs=Math.cos(angle),sn=Math.sin(angle);
   for(let y=0,i=0;y<h;y++)for(let x=0;x<w;x++,i++){
-    const k=i*4,a=rgba[k+3];if(!a)continue;
-    const r=rgba[k],g=rgba[k+1],b=rgba[k+2];
-    const n=(x*73856093 ^ y*19349663)>>>0;
-    const fleck=((n^(n>>>12))&255)/255-.5;
-    const right=x+1<w?distance[i+1]:0,left=x?distance[i-1]:0;
-    const down=y+1<h?distance[i+w]:0,up=y?distance[i-w]:0;
-    const slope=(right-left)*.31+(down-up)*.54;
-    const bevel=slope*(.48+.52*(1-distance[i]/radius));
-    const glint=Math.max(0,bevel);
-    const delta=bevel*(9+2.6*fleck);
-    rgba[k]=r+delta+glint*2.8;rgba[k+1]=g+delta*.72;rgba[k+2]=b+delta*.60;
-    for(const data of [bottom.data,core.data,lip.data])data[k+3]=a;
-    // Each stratum preserves variation in the photographed material. Darker
-    // granular layers lie beneath a slightly warmer, dry fractured lip.
-    const grain=fleck*7.5;
-    bottom.data[k]=24+r*.33+grain;bottom.data[k+1]=11+g*.22+grain*.43;bottom.data[k+2]=14+b*.23+grain*.5;
-    core.data[k]=53+r*.39+grain;core.data[k+1]=24+g*.30+grain*.58;core.data[k+2]=24+b*.27+grain*.48;
-    lip.data[k]=73+r*.45+grain;lip.data[k+1]=39+g*.37+grain*.64;lip.data[k+2]=34+b*.30+grain*.54;
+    if(!rgba[4*i+3])continue;
+    const X=(cs*x+sn*y)/span,Y=(cs*y-sn*x)/span;
+    const bx=X+.64*noise(X*.8+8,Y*.7),by=Y+.59*noise(X*.81,Y*.9+17);
+    const large=noise(bx*.58,by*.81+13),plate=noise(bx*1.52+27,by*1.12);
+    const mid=noise(bx*3.7+14,by*2.9+9);
+    // Coherent dry scales with shallow, broken valleys between neighboring lobes.
+    // Domain distortion and photographed grain break up repeated cell outlines.
+    const valley=smooth(1-Math.abs(plate-.5)/.143)*(.22+.78*smooth((large-.14)/.64));
+    const grain=noise(x/granule+14,y/granule);
+    const r=rgba[4*i],g=rgba[4*i+1];
+    const grainHeight=.075*grain+.095*limit((r*.43+g*.57-15)/70,0,1);
+    const interior=.40+.75*large+.27*plate+.215*mid-.40*valley+grainHeight;
+    const edge=smooth(distance[i]/edgeSpan);
+    field[i]=interior*(.20+.80*edge)+.065*mid;
   }
-  ctx.putImageData(source,0,0);lc.putImageData(bottom,0,0);mc.putImageData(core,0,0);uc.putImageData(lip,0,0);
-  const layers={top,lower,middle,upper};
+  return field;
+}
+
+const materialCache=new Map();
+let playMaterial=null;
+export function prepareCrustRelief(bitmap, forPlay=false, seed=1) {
+  let layers=materialCache.get(bitmap);
+  if(!layers || layers.seed!==seed){
+    const w=bitmap.width,h=bitmap.height,top=surface(w,h),ctx=top.getContext('2d',{willReadFrequently:true});
+    ctx.drawImage(bitmap,0,0,w,h);
+    const source=ctx.getImageData(0,0,w,h),rgba=source.data;
+    const field=heightField(rgba,w,h,seed);
+    const depth=crustDepthPx(w,seed);
+    const data=Array.from({length:4},()=>ctx.createImageData(w,h));
+    const [bottom,core,lip,raking]=data.map(i=>i.data);
+    const radius=Math.max(1,Math.round(Math.min(w,h)*.0055));
+    const horizon=Math.max(2,Math.round(Math.min(w,h)*.024));
+    const at=(x,y)=>field[limit(y,0,h-1)*w+limit(x,0,w-1)];
+    for(let y=0,i=0;y<h;y++)for(let x=0;x<w;x++,i++){
+      const k=i*4,a=rgba[k+3];if(!a)continue;
+      const r=rgba[k],g=rgba[k+1],b=rgba[k+2],height=field[i];
+      const sx=(at(x+radius,y)-at(x-radius,y))*depth/(2*radius);
+      const sy=(at(x,y+radius)-at(x,y-radius))*depth/(2*radius);
+      const inv=1/Math.sqrt(1+sx*sx+sy*sy);
+      const light=(.52*sx+.56*sy+.66)*inv;
+      const side=(-.58*sx+.43*sy+.52)*inv;
+      // Occlusion from nearby high grains catches both cavities in the crust
+      // and the occasional raised lip. Ceiling fill keeps the lowest clots readable.
+      const upstream=Math.max(at(x-horizon,y-horizon),at(x-horizon*2,y-horizon));
+      const cavity=limit((upstream-height-.055)*1.8,0,.68);
+      const warm=limit((light-.70)*1.9,0,.50);
+      const deviation=(light-.66)*64-cavity*21+(height-.72)*11;
+      const grazing=(side-.52)*54-cavity*18+(height-.72)*8-5;
+      rgba[k]=r*1.035+deviation*1.08+warm*10+3;
+      rgba[k+1]=g*1.04+deviation*.83+warm*8+2;
+      rgba[k+2]=b*1.02+deviation*.64+warm*6+1;
+      raking[k]=r*.99+grazing*1.05+3;raking[k+1]=g*.98+grazing*.78+2;
+      raking[k+2]=b*.99+grazing*.66+2;raking[k+3]=a;
+      // Three depth slices share the original UV and partly disappear toward
+      // feathered thin edges. A cut through a high ridge exposes all strata.
+      bottom[k+3]=a*smooth((height-.54)/.32);core[k+3]=a*smooth((height-.25)/.29);
+      lip[k+3]=a*smooth((height-.075)/.18);
+      const grain=(r-g)*.14+(height-.76)*16;
+      bottom[k]=19+r*.34+grain;bottom[k+1]=11+g*.29+grain*.38;bottom[k+2]=13+b*.28+grain*.4;
+      core[k]=33+r*.45+grain;core[k+1]=15+g*.43+grain*.56;core[k+2]=17+b*.37+grain*.45;
+      lip[k]=44+r*.54+grain;lip[k+1]=25+g*.49+grain*.59;lip[k+2]=22+b*.44+grain*.51;
+    }
+    ctx.putImageData(source,0,0);
+    const baked=data.map(buffer=>{const c=surface(w,h);c.getContext('2d').putImageData(buffer,0,0);return c;});
+    const thicknessAt=(u,v)=>{
+      const x=limit(u,0,1)*(w-1),y=limit(v,0,1)*(h-1),ix=Math.floor(x),iy=Math.floor(y),tx=x-ix,ty=y-iy;
+      return (at(ix,iy)*(1-tx)+at(ix+1,iy)*tx)*(1-ty)+(at(ix,iy+1)*(1-tx)+at(ix+1,iy+1)*tx)*ty;
+    };
+    layers={seed,top,lower:baked[0],middle:baked[1],upper:baked[2],raking:baked[3],thicknessAt};
+    materialCache.set(bitmap,layers);
+    if(materialCache.size>3)materialCache.delete(materialCache.keys().next().value);
+  }
   if(forPlay)playMaterial={bitmap,layers};
   return layers;
 }
@@ -97,7 +157,7 @@ function croppedPiece(sprite,fragment,displayWidth) {
   const pad=Math.ceil(depth*2.2+2);
   const x=Math.floor(u0*sw)-pad,y=Math.floor(v0*sh)-pad;
   const w=Math.ceil(u1*sw)-x+pad,h=Math.ceil(v1*sh)-y+pad;
-  const material=playMaterial?.bitmap===sprite?playMaterial.layers:prepareCrustRelief(sprite,true);
+  const material=playMaterial?.bitmap===sprite?playMaterial.layers:prepareCrustRelief(sprite,true,fragment.stageId||1);
   const crop=layer=>{
     const out=surface(w,h),ctx=out.getContext('2d');
     ctx.translate(-x,-y);ctx.clip(path);ctx.drawImage(layer,0,0);
@@ -175,7 +235,7 @@ export function drawHanging(ctx,sprite,rect,hanging,pose,now=performance.now(),t
       const y=projection*localY+sideSag*Math.abs(localX);
       return {x:ct*localX-st*y,y:st*localX+ct*y,z:.085+Math.min(.13,Math.abs(localY)/rect.h*.21)};
     };
-    bridge.draw(ctx,tones,rect,pose,progress,age,mapFree);
+    bridge.draw(ctx,tones,rect,pose,progress,age,mapFree,!!hanging.airborne);
   }
   // For the first half second, warp the actual sagged mesh into its single-pin
   // shape. The precomputed front/underside artwork takes over once aligned.
@@ -195,9 +255,11 @@ export function drawHanging(ctx,sprite,rect,hanging,pose,now=performance.now(),t
   }
   ctx.save();
   const offset=bounded(4+span*.046,5,18);
-  ctx.translate(pose.x+offset*.68,pose.y+offset);ctx.rotate(state.angle-target);
-  ctx.globalAlpha*=.22;
-  half(false,true);half(true,true);ctx.restore();
+  if(!hanging.airborne){
+    ctx.translate(pose.x+offset*.68,pose.y+offset);ctx.rotate(state.angle-target);
+    ctx.globalAlpha*=.22;half(false,true);half(true,true);
+  }
+  ctx.restore();
   ctx.save();ctx.translate(pose.x,pose.y);ctx.rotate(state.angle-target);
   half(false,false);half(true,false);ctx.restore();
   if(bridge&&progress<1){
