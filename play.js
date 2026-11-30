@@ -2,7 +2,7 @@ import {FLAT_CAST_X,FLAT_CAST_Y,wallPaths,paintWalls} from './crust-volume.js';
 import {captureFallingChip,drawFallingChips} from './falling-chips.js';
 import {PeelSheet} from './physics.js';
 import {prepareCrustRelief,crustDepthPx,drawCrustStack,drawHanging} from './crust-relief.js';
-import {createHealedSkin, drawRevealedSkin} from './healed-skin.js';
+import {createSkinSurfaces, drawSkinRim, drawRevealedSkin} from './healed-skin.js';
 import {CLOSED_SPACING, REST_SPACING, MAX_SPACING, TOOL_ANGLE, createToolGesture, drawTweezers, gripForSpacing} from './tweezers.js';
 
 const clamp = (v,a,b) => Math.max(a,Math.min(b,v));
@@ -454,7 +454,7 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
   const points=new Map(), gesture=createToolGesture(leftHanded);
   const hand=leftHanded?-1:1, rotation=hand*TOOL_ANGLE;
   let viewW=1,viewH=1,dpr=1,alive=true,frame=0,sheet=null,base=null,sprite=null,tones=null;
-  let healedSkin=null, hanging=null, motionPendingSave=false;
+  let skinSurfaces=null, hanging=null, motionPendingSave=false;
   const falling=[];
   let pose=null,holding=false,caught=false,slipGate=false;
   let pair=null, merged=null;
@@ -813,7 +813,8 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
       }
       const r=photoRect();ctx.drawImage(base,r.x,r.y,r.w,r.h);
       const patch=patchRect();
-      drawRevealedSkin(ctx,healedSkin,sheet,patch);
+      drawSkinRim(ctx,skinSurfaces.rim,patch);
+      drawRevealedSkin(ctx,skinSurfaces.exposed,sheet,patch);
       const tool=visibleTool();
       renderSheet(ctx,sheet,tones,patch,tool);
       if(falling.length){
@@ -844,7 +845,7 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
       const prepared=await textureTones(s,stage.id);
       if(!alive){for(const t of prepared.slice(1))t.close?.();return;}
       base=b;sprite=s;tones=prepared;
-      healedSkin=createHealedSkin(s,stage.id,b,stage.box);
+      skinSurfaces=createSkinSurfaces(s,stage.id,b,stage.box);
       if(saved&&!demo)sheet=PeelSheet.restore(saved,prepared.relief.thicknessAt);
       else sheet=sheetFor(sprite,stage,prepared.relief.thicknessAt);
       if(!demo&&saved?.pendingChip?.fragment){

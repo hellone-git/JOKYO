@@ -18,13 +18,10 @@ function grain(x, y, scale, seed) {
   return top * (1 - dy) + bottom * dy;
 }
 
-function interiorDistances(pixels, width, height) {
-  const d = new Float32Array(width * height);
-  for (let i = 0; i < d.length; i++) d[i] = pixels[i * 4 + 3] > 46 ? 10000 : 0;
+function propagateDistances(d, width, height) {
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
       const i = y * width + x;
-      if (!x || !y || x === width - 1 || y === height - 1) d[i] = Math.min(d[i], 1);
       if (x) d[i] = Math.min(d[i], d[i-1] + 1);
       if (y) d[i] = Math.min(d[i], d[i-width] + 1);
       if (x && y) d[i] = Math.min(d[i], d[i-width-1] + Math.SQRT2);
@@ -43,6 +40,59 @@ function interiorDistances(pixels, width, height) {
     }
   }
   return {d, deepest};
+}
+
+function interiorDistances(pixels, width, height) {
+  const d = new Float32Array(width * height);
+  for (let y=0; y<height; y++) for (let x=0; x<width; x++) {
+    const i=y*width+x;
+    const boundary=x===0 || y===0 || x===width-1 || y===height-1;
+    d[i]=pixels[i*4+3]>46 ? (boundary ? 1 : 10000) : 0;
+  }
+  return propagateDistances(d,width,height);
+}
+
+// The narrow maroon deposits and diffuse red-brown skin stay in photo space.
+// Padding lets them follow irregular and disconnected outlines at sprite edges.
+function createSkinRim(pixels,width,height,inside,seed) {
+  const unit=Math.max(2,Math.min(width,height)*.092);
+  const pad=Math.ceil(unit*2.8)+2;
+  const canvas=document.createElement('canvas');
+  canvas.width=width+2*pad; canvas.height=height+2*pad;
+  const w=canvas.width,h=canvas.height;
+  const outside=new Float32Array(w*h).fill(10000);
+  for(let y=0;y<height;y++) for(let x=0;x<width;x++){
+    if(pixels[(y*width+x)*4+3]>46)outside[(y+pad)*w+x+pad]=0;
+  }
+  propagateDistances(outside,w,h);
+  const ctx=canvas.getContext('2d'),image=ctx.createImageData(w,h),rgba=image.data;
+  for(let y=0;y<h;y++) for(let x=0;x<w;x++){
+    const i=y*w+x,d=outside[i];
+    if(d>=pad-1)continue;
+    const inner=d===0?inside[(y-pad)*width+x-pad]:0;
+    if(inner>unit*.46)continue;
+    const u=x/unit,v=y/unit;
+    const mottling=grain(u,v,2.5,seed), flecks=grain(u,v,.34,seed+7);
+    // Uneven lengths of dark dried margin give way to a more diffuse blush.
+    const reach=unit*(.65+1.10*mottling+.23*flecks);
+    const blush=clamp(1-d/(1.35*reach))**2;
+    const deposit=clamp(1-d/(reach*(.20+.40*flecks)))**1.5;
+    const dark=deposit*(.26+.68*mottling)*(.63+.37*flecks);
+    const alpha=(.43*blush+.70*dark)*clamp(1-inner/(unit*.46));
+    const j=i*4;
+    rgba[j]=152-98*dark; rgba[j+1]=72-38*dark; rgba[j+2]=69-32*dark;
+    rgba[j+3]=255*alpha;
+  }
+  ctx.putImageData(image,0,0);
+  return {canvas,padX:pad/width,padY:pad/height};
+}
+
+export function drawSkinRim(ctx,rim,rect) {
+  const dx=rim.padX*rect.w,dy=rim.padY*rect.h;
+  ctx.save();
+  ctx.globalCompositeOperation='multiply';
+  ctx.drawImage(rim.canvas,rect.x-dx,rect.y-dy,rect.w+2*dx,rect.h+2*dy);
+  ctx.restore();
 }
 
 function longAxisAngle(pixels, width, height) {
@@ -86,7 +136,7 @@ function moistureGlints(distances, width, height, unit, seed) {
   return shine;
 }
 
-export function createHealedSkin(sprite, stageId, photo, box) {
+export function createSkinSurfaces(sprite, stageId, photo, box) {
   const size = Math.min(1, 384 / Math.max(sprite.width, sprite.height));
   const width = Math.max(1, Math.round(sprite.width * size));
   const height = Math.max(1, Math.round(sprite.height * size));
@@ -101,6 +151,7 @@ export function createHealedSkin(sprite, stageId, photo, box) {
   const unit = Math.max(width, height) / 220;
   const edgeWidth = Math.max(1.35, Math.min(deepest*.46, unit*11));
   const seed = (Number(stageId) || 1) * 17;
+  const rim = createSkinRim(pixels,width,height,d,seed);
   const glints = moistureGlints(d, width, height, unit, seed+142);
   let skin = null;
   if (photo && box) {
@@ -140,7 +191,7 @@ export function createHealedSkin(sprite, stageId, photo, box) {
     pixels[p+3] = 255*alpha*(.18 + core*(.49+.25*raw+.05*wet) + .04*sparkle + .04*hollow);
   }
   ctx.putImageData(image, 0, 0);
-  return canvas;
+  return {exposed:canvas,rim};
 }
 
 const revealed = new WeakMap();

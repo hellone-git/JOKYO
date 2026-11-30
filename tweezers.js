@@ -1,6 +1,6 @@
 // CSS centimeters are nominal and vary physically across devices. Ordinary
 // grips close at a fixed finger spacing; only an over-wide start has an offset.
-export const CLOSED_SPACING = 98;
+export const CLOSED_SPACING = 79;
 export const REST_SPACING = 154;
 export const MAX_SPACING = 189;
 export const FINGER_OFFSET = 156;
