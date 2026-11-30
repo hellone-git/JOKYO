@@ -1,0 +1,712 @@
+import {PeelSheet} from './physics.js';
+import {prepareCrustRelief,crustDepthPx,drawCrustStack,drawHanging} from './crust-relief.js';
+import {createHealedSkin} from './healed-skin.js';
+import {CLOSED_SPACING, REST_SPACING, FINGER_OFFSET, createToolGesture, drawTweezers, gripForSpacing} from './tweezers.js';
+
+const clamp = (v,a,b) => Math.max(a,Math.min(b,v));
+const mix = (a,b,t) => a+(b-a)*t;
+const ease = t => { t=clamp(t,0,1); return t*t*(3-2*t); };
+const imageCache = new Map();
+
+function loadPhoto(url) {
+  if(!imageCache.has(url)) {
+    const promise=new Promise((resolve,reject)=>{
+      const img=new Image();
+      img.onload=()=>resolve(img);
+      img.onerror=()=>reject(new Error('画像を読み込めませんでした'));
+      img.src=url;
+    });
+    imageCache.set(url,promise);
+    promise.catch(()=>imageCache.delete(url));
+  }
+  return imageCache.get(url);
+}
+
+function canvasOf(w,h) {
+  const c=document.createElement('canvas');
+  c.width=w; c.height=h;
+  return c;
+}
+
+function sheetFor(sprite, stage) {
+  const w=28,h=Math.max(10,Math.min(30,Math.round(w*sprite.height/sprite.width)));
+  const sample=canvasOf(w,h);
+  const ctx=sample.getContext('2d',{willReadFrequently:true});
+  ctx.imageSmoothingQuality="high";
+  ctx.drawImage(sprite,0,0,w,h);
+  const rgba=ctx.getImageData(0,0,w,h).data;
+  const mask=new Uint8Array(w*h);
+  for(let i=0;i<mask.length;i++) mask[i]=rgba[i*4+3]>63?1:0;
+  // Sampling the fibers around a photographic edge can leave single-cell islands.
+  // Keep distinct real spots, discard sub-pixel debris disconnected from them.
+  const seen=new Uint8Array(mask.length),parts=[];
+  for(let index=0;index<mask.length;index++) {
+    if(!mask[index]||seen[index])continue;
+    seen[index]=1;
+    const component=[index];
+    for(let j=0;j<component.length;j++) {
+      const i=component[j],x=i%w,y=Math.floor(i/w);
+      const neighbors=[];
+      if(x>0)neighbors.push(i-1);if(x<w-1)neighbors.push(i+1);
+      if(y>0)neighbors.push(i-w);if(y<h-1)neighbors.push(i+w);
+      for(const k of neighbors) if(mask[k]&&!seen[k]){seen[k]=1;component.push(k);}
+    }
+    parts.push(component);
+  }
+  const largest=Math.max(0,...parts.map(p=>p.length));
+  for(const part of parts) if(part.length<largest && part.length<=Math.max(3,largest*.016))
+    for(const index of part)mask[index]=0;
+  return new PeelSheet({mask,width:w,height:h,stiffness:stage.stiffness??1,toughness:stage.toughness??1,seed:stage.id});
+}
+
+function createAudio() {
+  let context=null,noise=null,amp=null,disposed=false;
+  const wake=()=>{
+    if(disposed) return;
+    try {
+      if(!context) {
+        const Audio=window.AudioContext || window.webkitAudioContext;
+        if(!Audio) return;
+        context=new Audio(); 
+        const n=Math.round(context.sampleRate*.48);
+        const buffer=context.createBuffer(1,n,context.sampleRate);
+        const wave=buffer.getChannelData(0);
+        let roll=0;
+        for(let i=0;i<n;i++){
+          const white=Math.random()*2-1;
+          roll=.72*roll+.28*white;
+          const grain=Math.pow(Math.max(0,Math.sin(i*.009+Math.sin(i*.0017))),7);
+          wave[i]=(.47*white+.53*roll)*(.29+.71*grain);
+        }
+        noise=context.createBufferSource();noise.buffer=buffer;noise.loop=true;
+        const band=context.createBiquadFilter();band.type='bandpass';band.frequency.value=1660;band.Q.value=.68;
+        amp=context.createGain();amp.gain.value=0;
+        noise.connect(band);band.connect(amp);amp.connect(context.destination);noise.start();
+      }
+      if(context.state==='suspended') context.resume().catch(()=>{});
+    } catch {}
+  };
+  return {
+    wake,
+    peel(amount) {
+      if(!amp || !context || context.state!=='running'|| !(amount>0))return;
+      const t=context.currentTime;
+      amp.gain.cancelScheduledValues(t);amp.gain.setValueAtTime(amp.gain.value,t);
+      amp.gain.linearRampToValueAtTime(clamp(.045+amount*5,.045,.21),t+.007);
+      amp.gain.setTargetAtTime(0,t+.032,.014);
+    },
+    mute() {
+      if(!amp||!context)return;
+      amp.gain.cancelScheduledValues(context.currentTime);amp.gain.setTargetAtTime(0,context.currentTime,.012);
+    },
+    close() {
+      disposed=true;
+      if(noise)try{noise.stop();}catch{}
+      if(context)context.close().catch(()=>{});
+    }
+  };
+}
+
+function trianglePath(path,a,b,c) {
+  path.moveTo(a.x,a.y);path.lineTo(b.x,b.y);path.lineTo(c.x,c.y);path.closePath();
+}
+
+async function textureTones(sprite) {
+  const relief=prepareCrustRelief(sprite,true);
+  const ready=layer=>typeof createImageBitmap==='function'?createImageBitmap(layer).catch(()=>layer):layer;
+  const tint=(color)=>{
+    const layer=canvasOf(sprite.width,sprite.height);
+    const ctx=layer.getContext('2d');
+    ctx.drawImage(relief.top,0,0);ctx.globalCompositeOperation='source-atop';
+    ctx.fillStyle=color;ctx.fillRect(0,0,layer.width,layer.height);
+    return ready(layer);
+  };
+  // Reuse the same photographic UVs on the lit top, shaded top, underside, and
+  // the three strata. The mesh can flip and tear without generating new images.
+  return Promise.all([sprite,tint('rgba(58,33,30,.12)'),tint('rgba(58,33,30,.24)'),
+    tint('rgba(55,29,34,.36)'),tint('rgba(184,125,99,.68)'),ready(relief.top),
+    tint('rgba(225,172,135,.13)'),ready(relief.lower),ready(relief.middle),ready(relief.upper)]);
+}
+
+function texturedTriangle(ctx, image, nodes, projected) {
+  const [a,b,c]=nodes, [p,q,r]=projected;
+  const u=(b.u-a.u)*image.width, v=(b.v-a.v)*image.height;
+  const s=(c.u-a.u)*image.width, t=(c.v-a.v)*image.height;
+  const den=u*t-s*v;
+  if(Math.abs(den)<1e-9) return;
+  const ax=((q.x-p.x)*t-(r.x-p.x)*v)/den, bx=((r.x-p.x)*u-(q.x-p.x)*s)/den;
+  const ay=((q.y-p.y)*t-(r.y-p.y)*v)/den, by=((r.y-p.y)*u-(q.y-p.y)*s)/den;
+  const x0=a.u*image.width, y0=a.v*image.height;
+  const xp=p.x-ax*x0-bx*y0, yp=p.y-ay*x0-by*y0;
+  const minX=Math.max(0,Math.floor(Math.min(a.u,b.u,c.u)*image.width)-5);
+  const minY=Math.max(0,Math.floor(Math.min(a.v,b.v,c.v)*image.height)-5);
+  const maxX=Math.min(image.width,Math.ceil(Math.max(a.u,b.u,c.u)*image.width)+5);
+  const maxY=Math.min(image.height,Math.ceil(Math.max(a.v,b.v,c.v)*image.height)+5);
+  if(maxX<=minX || maxY<=minY)return;
+  ctx.save();
+  const mx=(p.x+q.x+r.x)/3,my=(p.y+q.y+r.y)/3;
+  const expanded=projected.map(z=>{
+    const dx=z.x-mx,dy=z.y-my;
+    const len=Math.max(.4,Math.hypot(dx,dy));
+    return {x:z.x+.68*dx/len,y:z.y+.68*dy/len};
+  });
+  const path=new Path2D();trianglePath(path,...expanded);ctx.clip(path);
+  ctx.save();ctx.transform(ax,ay,bx,by,xp,yp);
+  ctx.drawImage(image,minX,minY,maxX-minX,maxY-minY,minX,minY,maxX-minX,maxY-minY);
+  ctx.restore();
+  ctx.restore();
+}
+
+function renderSeams(ctx,sheet,points,rect) {
+  const size=clamp(rect.w*.004,.33,.94);
+  ctx.save();ctx.lineCap='round';
+  for(const edge of sheet.edges) {
+    if(edge.damage<.12 || edge.g<0)continue;
+    if(!sheet.triangles[edge.f].active&&!sheet.triangles[edge.g].active)continue;
+    const a=points[edge.a],b=points[edge.b],d=edge.damage;
+    const tx=mix(a.x,b.x,Math.min(1,.27+d)),ty=mix(a.y,b.y,Math.min(1,.27+d));
+    const path=new Path2D();path.moveTo(a.x,a.y);
+    path.quadraticCurveTo(mix(a.x,tx,.42)+(b.y-a.y)*.062,mix(a.y,ty,.42)-(b.x-a.x)*.062,tx,ty);
+    ctx.lineWidth=size*(.25+d);ctx.strokeStyle=`rgba(55,26,25,${.15+.73*d})`;ctx.stroke(path);
+    if(d>.68) {
+      ctx.save();ctx.translate(-size*.34,size*.38);ctx.lineWidth=size*.38;
+      ctx.strokeStyle='rgba(231,182,152,.5)';ctx.stroke(path);ctx.restore();
+    }
+  }
+  ctx.restore();
+}
+
+// Unit normals in the deformed material control the light independently of
+// triangle ordering. A folded-over triangle exposes a separate underside.
+function faceTone(ns,ps,aspect,normal,compression) {
+  const [a,b,c]=ns,[p,q,r]=ps;
+  const screen=(q.x-p.x)*(r.y-p.y)-(r.x-p.x)*(q.y-p.y);
+  if(screen*normal<0)return 4;
+  const ax=(b.x-a.x)*aspect,ay=b.y-a.y,az=b.z-a.z;
+  const bx=(c.x-a.x)*aspect,by=c.y-a.y,bz=c.z-a.z;
+  const nx=ay*bz-az*by,ny=az*bx-ax*bz,nz=ax*by-ay*bx;
+  const light=(-.39*nx-.49*ny+.78*nz)*Math.sign(normal)/(Math.hypot(nx,ny,nz)||1);
+  const shade=.78-light+compression*.16;
+  if(shade<-.08)return 6;
+  return shade>.53?3:shade>.28?2:shade>.10?1:5;
+}
+
+function renderSheet(ctx, sheet, tones, rect, pose) {
+  if(!sheet || !tones || sheet.done)return;
+  const nodes=sheet.nodes;if(!nodes.length)return;
+  const depth=crustDepthPx(rect.w,sheet.seed);
+  const {x,y,w,h}=rect, dx=depth*.32;
+  const relief={top:tones[5],lower:tones[7],middle:tones[8],upper:tones[9]};
+  const pinch=sheet.contact;
+  const squeeze=pinch&&pose?clamp((pose.grip-1.1)/.55,0,1):0;
+  const axisX=Math.cos(pose?.rotation||0),axisY=Math.sin(pose?.rotation||0);
+  const radius=Math.max(6,w*.086);
+  const points=nodes.map(n=>{
+    const px=x+n.x*w,py=y+(n.y-n.z*.42)*h;
+    if(!squeeze)return {x:px,y:py};
+    const vx=(n.x-pinch.u)*w,vy=(n.y-n.z*.42-pinch.v)*h;
+    const falloff=clamp(1-(vx*vx+vy*vy)/(radius*radius),0,1);
+    const along=(vx*axisX+vy*axisY)*squeeze*falloff*.55;
+    return {x:px-along*axisX,y:py-along*axisY,pressed:falloff>.01};
+  });
+  const fixed=new Path2D(), closeShadow=new Path2D(), raisedShadow=new Path2D(), moving=[], rims=[];
+  let active=0,still=0;
+  for(const tri of sheet.triangles) {
+    if(!tri.active)continue;
+    active++;
+    const ns=tri.i.map(i=>nodes[i]),ps=tri.i.map(i=>points[i]);
+    if(ns.every((n,i)=>!ps[i].pressed&&Math.abs(n.x-n.u)+Math.abs(n.y-n.v)+Math.abs(n.z)<.0005)) {
+      trianglePath(fixed,...ps);still++;continue;
+    }
+    const [a,b,c]=ns,lift=(a.z+b.z+c.z)/3;
+    const normal=(b.u-a.u)*(c.v-a.v)-(c.u-a.u)*(b.v-a.v);
+    const tone=faceTone(ns,ps,w/h,normal,ps.some(pt=>pt.pressed)?squeeze:0);
+    const face={ns,ps,lift,tone};moving.push(face);
+    // Only open perimeter and actual torn connections have exposed sidewalls.
+    // Interior triangles keep their shared surface and have no false bevel lines.
+    if(tri.edges.some(id=>{
+      const e=sheet.edges[id];
+      return e.g<0||e.broken||!sheet.triangles[e.f].active||!sheet.triangles[e.g].active;
+    }))rims.push(face);
+    if(lift>.003){
+      const shadow=ps.map((pt,i)=>({x:pt.x+dx+ns[i].z*w*.22,y:pt.y+depth+ns[i].z*h*.59}));
+      trianglePath(lift>.045?raisedShadow:closeShadow,...shadow);
+    }
+  }
+  if(!active)return;
+  if(still===sheet.triangles.length && !sheet.partialGeometry) {
+    drawCrustStack(ctx,tones[0],relief,rect,depth);
+    renderSeams(ctx,sheet,points,rect);return;
+  }
+
+  // Compose bonded and lifted sides into the same thickness stack. Translating
+  // the texture AND its clip preserves both the original alpha outline and the
+  // exact boundaries of the remaining UV triangles, including newly cut holes.
+  function stratum(image, fraction, alpha=1) {
+    ctx.save();ctx.globalAlpha*=alpha;ctx.translate(dx*fraction,depth*fraction);
+    if(still){
+      ctx.save();ctx.clip(fixed);ctx.drawImage(image,x,y,w,h);ctx.restore();
+    }
+    for(const {ns,ps} of rims)texturedTriangle(ctx,image,ns,ps);
+    ctx.restore();
+  }
+  ctx.save();ctx.fillStyle='rgba(64,32,32,.19)';
+  ctx.shadowColor='rgba(61,35,32,.29)';ctx.shadowBlur=clamp(w*.030,1.1,11);
+  ctx.fill(raisedShadow);ctx.shadowBlur=clamp(w*.011,.7,4);ctx.fill(closeShadow);ctx.restore();
+  stratum(tones[7],1.32,.24);
+  stratum(tones[7],1);
+  stratum(tones[8],.65);
+  stratum(tones[9],.29);
+  if(still){ctx.save();ctx.clip(fixed);ctx.drawImage(tones[5],x,y,w,h);ctx.restore();}
+
+  // The elevated material can cast a shadow across still-bonded material too.
+  if(still&&moving.length){
+    ctx.save();ctx.clip(fixed);ctx.fillStyle='rgba(64,32,32,.16)';
+    ctx.shadowColor='rgba(61,35,32,.23)';ctx.shadowBlur=clamp(w*.020,1,7);
+    ctx.fill(raisedShadow);ctx.fill(closeShadow);ctx.restore();
+  }
+  moving.sort((a,b)=>a.lift-b.lift);
+  for(const face of moving)texturedTriangle(ctx,tones[face.tone],face.ns,face.ps);
+  renderSeams(ctx,sheet,points,rect);
+}
+
+// Preserve the position of every material vertex on the final attached frame.
+// This small mesh exists only while the jaws carry this piece. The drawer and
+// the saved game keep the original UV triangles without animation state.
+export function captureDrape(sheet, fragment, drape, grip, rect, pose) {
+  if(!drape?.projected || drape.projected.length!==fragment.triangles.length)return null;
+  const nodes=[],triangles=[],edges=[],byUV=new Map(),byEdge=new Map();
+  const uvKey=(u,v)=>Math.round(u*sheet.width)+(sheet.width+1)*Math.round(v*sheet.height);
+  const oldEdges=new Map();
+  const keyFor=(a,b)=>a<b?a+','+b:b+','+a;
+  for(const e of sheet.edges)if(e.damage>0){
+    const a=sheet.nodes[e.a],b=sheet.nodes[e.b];
+    oldEdges.set(keyFor(uvKey(a.u,a.v),uvKey(b.u,b.v)),e);
+  }
+  for(let f=0;f<fragment.triangles.length;f++) {
+    const uv=fragment.triangles[f],xy=drape.projected[f],z=drape.heights[f],v=drape.velocities?.[f];
+    const ids=[];
+    for(let k=0;k<3;k++){
+      const j=2*k,u=uv[j],t=uv[j+1],key=uvKey(u,t);
+      let id=byUV.get(key);
+      if(id===undefined){
+        id=nodes.length;byUV.set(key,id);
+        nodes.push({u,v:t,key,startX:xy[j],startY:xy[j+1],startZ:z[k],
+          vx:v?.[j]||0,vy:v?.[j+1]||0,x:xy[j],y:xy[j+1]+.42*z[k],z:z[k]});
+      }
+      ids.push(id);
+    }
+    const sides=[];
+    for(let k=0;k<3;k++){
+      const a=ids[k],b=ids[(k+1)%3],key=keyFor(a,b);
+      let id=byEdge.get(key);
+      if(id===undefined){
+        const old=oldEdges.get(keyFor(nodes[a].key,nodes[b].key));
+        id=edges.length;byEdge.set(key,id);
+        edges.push({a,b,f,g:-1,damage:old?.damage||0,broken:!!old?.broken});
+      }else edges[id].g=f;
+      sides.push(id);
+    }
+    triangles.push({i:ids,edges:sides,active:true});
+  }
+  const gripNodes=sheet.triangles[grip.face].i.map(id=>{
+    const n=sheet.nodes[id];return nodes[byUV.get(uvKey(n.u,n.v))];
+  });
+  if(gripNodes.some(n=>!n))return null;
+  const mean=key=>gripNodes.reduce((sum,n,i)=>sum+n[key]*grip.weights[i],0);
+  const origin={x:mean('startX'),y:mean('startY'),vx:mean('vx'),vy:mean('vy')};
+  const anchor={u:grip.baseU,v:grip.baseV};
+  const offset={x:origin.x-(pose.x-rect.x)/rect.w,y:origin.y-(pose.y-rect.y)/rect.h};
+  let dot=0,cross=0,torque=0,radiusSquared=0;
+  for(const n of nodes){
+    const ox=(n.u-anchor.u)*rect.w,oy=(n.v-anchor.v)*rect.h;
+    const px=(n.startX-origin.x)*rect.w,py=(n.startY-origin.y)*rect.h;
+    dot+=ox*px+oy*py;cross+=ox*py-oy*px;
+    torque+=px*(n.vy-origin.vy)*rect.h-py*(n.vx-origin.vx)*rect.w;
+    radiusSquared+=px*px+py*py;
+  }
+  const mesh={nodes,triangles,edges,partialGeometry:true,seed:sheet.seed,done:false,contact:anchor};
+  function sample(rect,pose,progress,age,mapFree) {
+    const blend=ease(progress/.92);
+    // The velocity relative to the jaw survives release and dissipates.
+    // Translation of the jaw itself is supplied live by the pointer.
+    const carry=age*Math.exp(-age*10)*(1-blend);
+    const hold=1-ease(progress*2);
+    for(const n of nodes) {
+      const free=mapFree(n.u,n.v);
+      const sx=n.startX-origin.x+offset.x*hold,sy=n.startY-origin.y+offset.y*hold;
+      const x=mix(sx,free.x/rect.w,blend)+clamp((n.vx-origin.vx)*carry,-.09,.09);
+      const y=mix(sy,free.y/rect.h,blend)+clamp((n.vy-origin.vy)*carry,-.09,.09);
+      n.x=anchor.u+x;n.z=mix(n.startZ,free.z,blend);
+      n.y=anchor.v+y+.42*n.z;
+    }
+    mesh.contact={u:anchor.u+offset.x*hold,v:anchor.v+offset.y*hold};
+    return {mesh,rect:{x:pose.x-anchor.u*rect.w,y:pose.y-anchor.v*rect.h,w:rect.w,h:rect.h},
+      pose:{...pose,grip:mix(pose.grip||1,1,blend)}};
+  }
+  return {
+    startAngle:Math.atan2(cross,dot),startVelocity:clamp(torque/(radiusSquared||1),-4,4),sample,
+    draw(ctx,tones,rect,pose,progress,age,mapFree) {
+      const shape=sample(rect,pose,progress,age,mapFree);
+      renderSheet(ctx,shape.mesh,tones,shape.rect,shape.pose);
+    }
+  };
+}
+
+export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onDemoEnd,onError}) {
+  const ctx=canvas.getContext('2d',{alpha:false});
+  const sound=createAudio(), points=new Map(), gesture=createToolGesture();
+  let viewW=1,viewH=1,dpr=1,alive=true,frame=0,sheet=null,base=null,sprite=null,tones=null;
+  let healedSkin=null, hanging=null, motionPendingSave=false;
+  let camera=1,goalZoom=1,focus={x:0,y:0},pose=null,holding=false,deltaTarget=null,slipGate=false;
+  let mouse=false,mouseSpacing=CLOSED_SPACING,completeCalled=false,loadError=false,initialTime=0,demoStarted=false;
+  let lastPoint=null,lastRender=0,demoDone=false,doneTimer=0,lastCommit=0,pendingTouch=false;
+  let panX=0,panY=0,goalPanX=0,goalPanY=0;
+  const previousTouchAction=canvas.style.touchAction;
+  canvas.style.touchAction='none';
+
+  function initialRect() {
+    const factor=Math.max(viewW/stage.width,viewH/stage.height);
+    const w=stage.width*factor,h=stage.height*factor;
+    const {box}=stage;
+    // On a narrow display the selected body region must stay within the initial crop.
+    const crop=(view,photo,origin,length)=>{
+      const margin=Math.min(16,view*.04);
+      const lo=Math.max(view-photo,margin-origin*photo);
+      const hi=Math.min(0,view-margin-(origin+length)*photo);
+      return lo<=hi ? clamp((view-photo)/2,lo,hi) : clamp(view/2-(origin+length/2)*photo,view-photo,0);
+    };
+    const x=crop(viewW,w,box.x,box.w),y=crop(viewH,h,box.y,box.h);
+    return {x,y,w,h};
+  }
+  function photoRect(){
+    const r=initialRect();
+    return {x:focus.x+(r.x-focus.x)*camera+panX,y:focus.y+(r.y-focus.y)*camera+panY,w:r.w*camera,h:r.h*camera};
+  }
+  function patchRect(){
+    const r=photoRect(),b=stage.box;
+    return {x:r.x+b.x*r.w,y:r.y+b.y*r.h,w:r.w*b.w,h:r.h*b.h};
+  }
+  function project(u,v){
+    const r=patchRect();return {x:r.x+u*r.w,y:r.y+v*r.h};
+  }
+  function world(p){
+    const r=patchRect();return {u:(p.x-r.x)/r.w,v:(p.y-r.y)/r.h};
+  }
+  function frameSoon(){
+    if(alive&&!frame&&!document.hidden)frame=requestAnimationFrame(paintFrame);
+  }
+  function resting(){
+    const c=project(.5,.5);
+    return {x:clamp(c.x+44,28,Math.max(28,viewW-57)),
+            y:clamp(c.y+53,60,Math.max(60,viewH-155)),spacing:REST_SPACING,rotation:-.19};
+  }
+  function resize() {
+    const b=canvas.getBoundingClientRect();
+    if(!b.width||!b.height)return;
+    if(Math.abs(b.width-viewW)<.2&&Math.abs(b.height-viewH)<.2&&dpr===Math.min(2,window.devicePixelRatio||1))return;
+    if(holding||hanging)release(true);
+    points.clear();gesture.reset();mouse=false;pose=null;pendingTouch=false;
+    const fx=viewW>1?focus.x/viewW:.5,fy=viewH>1?focus.y/viewH:.5;
+    viewW=b.width;viewH=b.height;dpr=Math.min(2,window.devicePixelRatio||1);
+    canvas.width=Math.round(viewW*dpr);canvas.height=Math.round(viewH*dpr);
+    focus={x:fx*viewW,y:fy*viewH};
+    keepPatchReachable();frameSoon();
+  }
+  function zoomAt(p) {
+    if(goalZoom>1.01)return;
+    const r=patchRect(),target=Math.min(194,viewW*.52,viewH*.36);
+    goalZoom=clamp(target/Math.max(r.w,r.h),1,5.5);
+    focus={x:p.x,y:p.y};
+    frameSoon();
+  }
+  function keepPatchReachable(){
+    if(goalZoom<=1 || demo)return;
+    const r=initialRect(),b=stage.box;
+    const x=focus.x+(r.x+r.w*b.x-focus.x)*goalZoom;
+    const y=focus.y+(r.y+r.h*b.y-focus.y)*goalZoom;
+    // Reserve room for both fingertips on every side so a rotated grip can
+    // reach the perimeter. On a small screen, use the available side margin.
+    const pad=Math.hypot(FINGER_OFFSET,CLOSED_SPACING/2)+4;
+    const pw=r.w*b.w*goalZoom,ph=r.h*b.h*goalZoom;
+    const marginX=Math.min(pad,Math.max(0,(viewW-pw)/2));
+    const marginY=Math.min(pad,Math.max(0,(viewH-ph)/2));
+    goalPanX=clamp(x,marginX,Math.max(marginX,viewW-marginX-pw))-x;
+    goalPanY=clamp(y,marginY,Math.max(marginY,viewH-marginY-ph))-y;
+  }
+  function cameraMoving(){
+    return Math.abs(goalZoom-camera)>.002 || Math.abs(goalPanX-panX)>.12 || Math.abs(goalPanY-panY)>.12;
+  }
+  function drawerFragment(f) {
+    return {stageId:stage.id,bounds:f.bounds,uvArea:f.uvArea,
+      triangles:f.triangles.map(t=>typeof t[0]==='number'?t:t.flat())};
+  }
+  function graspAngle(face,r) {
+    const [a,b,c]=sheet.triangles[face].i.map(i=>sheet.nodes[i]);
+    // Recover the local material orientation from both edges of the gripped
+    // triangle before its constraints are removed. The hanging chip then
+    // starts in the attitude in which it left the skin.
+    let dot=0,cross=0;
+    for(const n of [b,c]){
+      const ox=(n.u-a.u)*r.w,oy=(n.v-a.v)*r.h;
+      const nx=(n.x-a.x)*r.w,ny=(n.y-a.y-.42*(n.z-a.z))*r.h;
+      dot+=ox*nx+oy*ny;cross+=ox*ny-oy*nx;
+    }
+    return Math.atan2(cross,dot);
+  }
+  function containsGraspFace(fragment, face) {
+    const p=sheet.triangles[face].i.map(i=>sheet.nodes[i]);
+    // Material UVs identify the triangle even when the gripped point lies on
+    // a shared edge, or the deformed footprint overlaps a neighboring chip.
+    return fragment.triangles.some(t=>t.every(([u,v],i)=>u===p[i].u && v===p[i].v));
+  }
+  function commit(fragments=[]) {
+    if(!sheet||demo)return;
+    const done=sheet.done && !hanging;
+    const snapshot={...sheet.serialize(),done};
+    if(hanging)snapshot.pendingChip={fragment:hanging.fragment,anchor:hanging.anchor};
+    lastCommit=performance.now();
+    onChange?.(snapshot,fragments);
+    if(done&&!completeCalled) {
+      completeCalled=true;
+      doneTimer=setTimeout(()=>{if(alive)onComplete?.();},200);
+    }
+  }
+  function release(save) {
+    const had=holding, freed=hanging?.fragment;
+    if(had&&sheet)sheet.release();
+    hanging=null;
+    holding=false;deltaTarget=null;lastPoint=null;slipGate=false;
+    sound.mute();
+    if(save && (had||freed||motionPendingSave)){commit(freed?[freed]:[]);motionPendingSave=false;}
+    keepPatchReachable();frameSoon();
+  }
+  function take(p) {
+    if(!sheet||sheet.done||slipGate)return false;
+    const uv=world(p),r=patchRect();
+    if(p.grip<.80) return false;
+    // Allow about one fingertip of approach on the wide establishing shot. Always
+    // use the true nearest active mesh point; transparent holes stay untouchable.
+    let u=uv.u,v=uv.v;
+    if(!sheet.grab(u,v)) {
+      let best=Infinity, nearest=null;
+      for(const tri of sheet.triangles) {
+        if(!tri.active)continue;
+        for(const i of tri.i) {
+          const n=sheet.nodes[i],nu=n.x,nv=n.y-.42*n.z;
+          const d=Math.hypot((nu-u)*r.w,(nv-v)*r.h);
+          if(d<best){best=d;nearest={u:nu,v:nv};}
+        }
+      }
+      if(!nearest||best>Math.min(12,Math.max(5,Math.min(r.w,r.h)*.10))||!sheet.grab(nearest.u,nearest.v))return false;
+      u=nearest.u;v=nearest.v;
+    }
+    const picked=sheet.contact;
+    deltaTarget={offsetU:(picked?.u??u)-uv.u,offsetV:(picked?.v??v)-uv.v};
+    lastPoint={x:p.midX??p.x,y:p.midY??p.y};holding=true;
+    if(!demo)zoomAt(p);return true;
+  }
+  function act(p) {
+    pose=p;
+    if(hanging) {
+      if(p.grip<.58)release(!demo);
+      frameSoon();return;
+    }
+    if(!sheet||sheet.done){frameSoon();return;}
+    if(slipGate && p.grip<.55)slipGate=false;
+    if(!holding) {
+      if(!take(p)) {
+        const r=patchRect();
+        if(!demo && p.x>=r.x-9&&p.x<=r.x+r.w+9&&p.y>=r.y-9&&p.y<=r.y+r.h+9)zoomAt(p);
+      }
+      frameSoon();return;
+    }
+    const r=patchRect();
+    const mx=p.midX??p.x,my=p.midY??p.y;
+    const dx=mx-lastPoint.x,dy=my-lastPoint.y;
+    lastPoint={x:mx,y:my};
+    const uv=world(p);
+    const grasp=sheet.held;
+    const startAngle=grasp?graspAngle(grasp.face,r):0;
+    const result=sheet.move(uv.u+deltaTarget.offsetU,uv.v+deltaTarget.offsetV,p.grip,
+      {du:dx/r.w,dv:dy/r.h});
+    const released=[];
+    for(const f of result.fragments){
+      const fragment=drawerFragment(f);
+      if(grasp && !hanging && containsGraspFace(f,grasp.face)){
+        const transfer=captureDrape(sheet,fragment,f.drape,grasp,r,p);
+        hanging={fragment,anchor:{u:grasp.baseU,v:grasp.baseV},transfer,
+          startAngle:transfer?.startAngle??startAngle,startVelocity:transfer?.startVelocity||0};
+      }else released.push(fragment);
+    }
+    if(!demo && result.advance>0)sound.peel(result.advance);
+    if(!sheet.contact||sheet.done){holding=false;slipGate=true;deltaTarget=null;sound.mute();}
+    if(!demo && (result.fragments?.length||!holding||((dx||dy)&&performance.now()-lastCommit>=100)))commit(released);
+    frameSoon();
+  }
+  function loc(e){
+    const rect=canvas.getBoundingClientRect();
+    return {x:e.clientX-rect.left,y:e.clientY-rect.top};
+  }
+  function touchPose(){
+    const values=Array.from(points.values());
+    if(values.length>=2)act(gesture.pose(values[0],values[1],{width:viewW,height:viewH}));
+  }
+  function mousePose(p){return {...p,rotation:-.13,spacing:mouseSpacing,grip:gripForSpacing(mouseSpacing)};}
+  function pointerDown(e){
+    if(loadError){load();return;}
+    if(demo) {if(initialTime && performance.now()-initialTime>450)finishDemo();return;}
+    if(!sheet||sheet.done)return;
+    const p=loc(e);
+    if(e.pointerType==='mouse'){
+      if(e.button!==0||points.size)return;
+      mouse=true;sound.wake();act(mousePose(p));
+    } else {
+      if(mouse)return;
+      points.set(e.pointerId,p);sound.wake();
+      if(points.size===2){gesture.reset();touchPose();}
+    }
+    try{canvas.setPointerCapture(e.pointerId);}catch{}
+    e.preventDefault();
+  }
+  function pointerMove(e) {
+    if(demo)return;
+    const p=loc(e);
+    if(e.pointerType==='mouse') {
+      if(mouse)act(mousePose(p));
+      return;
+    }
+    if(points.has(e.pointerId)){points.set(e.pointerId,p);pendingTouch=points.size>=2;frameSoon();}
+  }
+  function pointerEnd(e) {
+    if(demo)return;
+    if(e.pointerType==='mouse'&&mouse){mouse=false;release(true);pose=null;pendingTouch=false;}
+    else if(points.has(e.pointerId)) {
+      if(pendingTouch){pendingTouch=false;touchPose();}
+      const pair=Array.from(points.keys()).slice(0,2);
+      points.delete(e.pointerId);
+      if(pair.includes(e.pointerId)){release(true);gesture.reset();pose=null;pendingTouch=false;touchPose();}
+    }
+    frameSoon();
+  }
+  function wheel(e) {
+    if(demo||!sheet||e.ctrlKey)return;
+    e.preventDefault();
+    const amount=clamp(e.deltaY*(e.deltaMode===1?.9:e.deltaMode===2?5:.055),-10,10);
+    mouseSpacing=clamp(mouseSpacing+amount,CLOSED_SPACING-38,REST_SPACING+24);
+    const p=mousePose(loc(e));
+    if(mouse)act(p);else{pose=p;frameSoon();}
+  }
+  function resetInput(){
+    points.clear();gesture.reset();mouse=false;release(true);pose=null;pendingTouch=false;
+  }
+  function finishDemo() {
+    if(demoDone || !alive)return;
+    demoDone=true;onDemoEnd?.();
+  }
+  function demoTick(now){
+    if(!initialTime)initialTime=now;
+    const t=(now-initialTime)/1000;
+    if(t>=5.3){finishDemo();return;}
+    const center=project(.49,.5),r=patchRect();
+    const restingTip={x:center.x+Math.min(51,viewW*.13),y:center.y+49};
+    const approach=ease((t-.9)/1.15),pull=ease((t-2.75)/1.45);
+    const spacing=mix(REST_SPACING,CLOSED_SPACING,ease((t-1.75)/.70));
+    const p={
+      x:mix(restingTip.x,center.x,approach)+pull*Math.min(91,r.w*.51),
+      y:mix(restingTip.y,center.y,approach)-pull*Math.min(66,r.h*.36),
+      spacing,rotation:-.17,grip:gripForSpacing(spacing),ghost:t>.63&&t<4.8
+    };
+    if(t>=2.45 && t<4.35){demoStarted=true;act(p);}
+    else {if(demoStarted && (holding||hanging))release(false);pose=p;}
+    if(t>=4.8)pose={...p,spacing:REST_SPACING,ghost:false};
+  }
+  function paintFrame(now){
+    frame=0;
+    if(!alive||document.hidden||!viewW)return;
+    if(pendingTouch){pendingTouch=false;touchPose();}
+    const elapsed=lastRender ? clamp((now-lastRender)/1000,0,1/24) : 1/60;
+    if(!demo && cameraMoving()) {
+      const dt=lastRender?Math.min(40,now-lastRender):16;
+      const blend=1-Math.exp(-dt/105);
+      camera=mix(camera,goalZoom,blend);
+      panX=mix(panX,goalPanX,blend);panY=mix(panY,goalPanY,blend);
+      if(Math.abs(goalZoom-camera)<.006)camera=goalZoom;
+      if(Math.abs(panX-goalPanX)<.14)panX=goalPanX;
+      if(Math.abs(panY-goalPanY)<.14)panY=goalPanY;
+    }
+    lastRender=now;
+    if(demo&&sheet&&!demoDone)demoTick(now);
+    if(!alive)return;
+    ctx.setTransform(dpr,0,0,dpr,0,0);
+    ctx.fillStyle='#eae5da';ctx.fillRect(0,0,viewW,viewH);
+    if(base&&sprite&&sheet){
+      if(sheet.tick(elapsed)){
+        motionPendingSave=!demo&&!hanging&&!sheet.done;frameSoon();
+      }else if(motionPendingSave){
+        motionPendingSave=false;
+        if(!hanging&&!sheet.done)commit();
+      }
+      const r=photoRect();ctx.drawImage(base,r.x,r.y,r.w,r.h);
+      const patch=patchRect();
+      if(healedSkin && (sheet.remaining<sheet.total || sheet.nodes.some(n=>!n.attached || n.z>.001))){
+        ctx.drawImage(healedSkin,patch.x,patch.y,patch.w,patch.h);
+      }
+      renderSheet(ctx,sheet,tones,patch,pose);
+      if(hanging && pose && drawHanging(ctx,sprite,patch,hanging,pose,now,tones))frameSoon();
+      drawTweezers(ctx,pose||resting());
+    }else if(loadError){
+      ctx.fillStyle='#633944';ctx.textAlign='center';ctx.font='15px sans-serif';
+      ctx.fillText('画像を読み込めませんでした',viewW/2,viewH/2-12);
+      ctx.fillText('タップして再読み込み',viewW/2,viewH/2+18);
+    }
+    if((demo&&sheet&&!demoDone)||cameraMoving())frameSoon();
+  }
+  function visibility(){
+    if(document.hidden){resetInput();if(frame)cancelAnimationFrame(frame);frame=0;}
+    else frameSoon();
+  }
+  function load(){
+    loadError=false;
+    Promise.all([loadPhoto(stage.base),loadPhoto(stage.sprite)]).then(async([b,s])=>{
+      const prepared=await textureTones(s);
+      if(!alive){for(const t of prepared.slice(1))t.close?.();return;}
+      base=b;sprite=s;tones=prepared;
+      healedSkin=createHealedSkin(s,stage.id);
+      if(saved&&!demo)sheet=PeelSheet.restore(saved);
+      else sheet=sheetFor(sprite,stage);
+      if(demo){
+        const c=project(.5,.5);zoomAt(c);camera=goalZoom;
+      }else if(saved?.pendingChip?.fragment){
+        // A process exit ends the grip. The normal host already reconciles
+        // this state in storage; standalone mounts can also recover atomically.
+        commit([saved.pendingChip.fragment]);
+      }else if(sheet.done&&!completeCalled){
+        completeCalled=true;doneTimer=setTimeout(()=>{if(alive)onComplete?.();},0);
+      }
+      frameSoon();
+    }).catch(error=>{
+      if(!alive)return;
+      loadError=true;onError?.(error);
+      frameSoon();
+    });
+  }
+  const listeners=[
+    [canvas,'pointerdown',pointerDown],[canvas,'pointermove',pointerMove],
+    [canvas,'pointerup',pointerEnd],[canvas,'pointercancel',pointerEnd],
+    [canvas,'lostpointercapture',pointerEnd],[canvas,'wheel',wheel,{passive:false}],
+    [window,'resize',resize],[window,'blur',resetInput],[window,'pagehide',resetInput],
+    [document,'visibilitychange',visibility]
+  ];
+  for(const [target,type,handler,options] of listeners)target.addEventListener(type,handler,options);
+  const ro=typeof ResizeObserver==='function'?new ResizeObserver(resize):null;
+  ro?.observe(canvas);resize();load();
+  return ()=>{
+    if(!alive)return;
+    if(holding||hanging||motionPendingSave)release(true);
+    alive=false;points.clear();ro?.disconnect();clearTimeout(doneTimer);cancelAnimationFrame(frame);sound.close();
+    if(tones)for(const tone of tones.slice(1))tone.close?.();
+    canvas.style.touchAction=previousTouchAction;
+    for(const [target,type,handler,options] of listeners)target.removeEventListener(type,handler,options);
+  };
+}
