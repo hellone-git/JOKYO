@@ -123,19 +123,15 @@ function texturedTriangle(ctx, image, nodes, projected, outer=0) {
     return {x:z.x+.68*dx/len,y:z.y+.68*dy/len};
   });
   const path=new Path2D();materialPath(path,expanded,outer);ctx.clip(path);
-  ctx.save();ctx.transform(ax,ay,bx,by,xp,yp);
+  ctx.transform(ax,ay,bx,by,xp,yp);
   ctx.drawImage(image,minX,minY,maxX-minX,maxY-minY,minX,minY,maxX-minX,maxY-minY);
-  ctx.restore();
   ctx.restore();
 }
 
 function renderSeams(ctx,sheet,points,rect) {
   const size=clamp(rect.w*.004,.33,.94);
   ctx.save();ctx.lineCap='round';
-  for(const edge of sheet.edges) {
-    if(edge.damage<.12 || edge.g<0)continue;
-    if(!sheet.triangles[edge.f].active&&!sheet.triangles[edge.g].active)continue;
-    const a=points[edge.a],b=points[edge.b],d=edge.damage;
+  function stroke(a,b,d) {
     const tx=mix(a.x,b.x,Math.min(1,.27+d)),ty=mix(a.y,b.y,Math.min(1,.27+d));
     const path=new Path2D();path.moveTo(a.x,a.y);
     path.quadraticCurveTo(mix(a.x,tx,.42)+(b.y-a.y)*.062,mix(a.y,ty,.42)-(b.x-a.x)*.062,tx,ty);
@@ -143,6 +139,21 @@ function renderSeams(ctx,sheet,points,rect) {
     if(d>.68) {
       ctx.save();ctx.translate(-size*.34,size*.38);ctx.lineWidth=size*.38;
       ctx.strokeStyle='rgba(231,182,152,.5)';ctx.stroke(path);ctx.restore();
+    }
+  }
+  for(let id=0;id<sheet.edges.length;id++){
+    const edge=sheet.edges[id];
+    if(edge.damage<.12 || (edge.g<0&&!edge.broken))continue;
+    let prevA,prevB;
+    for(const face of [edge.f,edge.g]){
+      const tri=sheet.triangles[face];
+      if(!tri?.active)continue;
+      const k=tri.edges.indexOf(id);
+      const a=tri.i[k],b=tri.i[(k+1)%3];
+      if((a===prevA&&b===prevB)||(a===prevB&&b===prevA))continue;
+      stroke(points[a],points[b],edge.damage);
+      if(!edge.broken)break;
+      prevA=a;prevB=b;
     }
   }
   ctx.restore();
@@ -171,7 +182,7 @@ const reliefMeshes=new WeakMap();
 function projectMaterial(sheet,material,points,rect,depth,pinch) {
   if(!material)return;
   let cached=reliefMeshes.get(sheet);
-  if(!cached){
+  if(!cached||cached.height.length!==sheet.nodes.length){
     cached={height:Float32Array.from(sheet.nodes,n=>material.thicknessAt(n.u,n.v)),
       normals:new Float32Array(3*sheet.nodes.length)};
     reliefMeshes.set(sheet,cached);
@@ -291,7 +302,7 @@ function renderSheet(ctx, sheet, tones, rect, pose) {
 // of every vertex and the same edge damage, photographic UVs and sidewalls.
 function tornMesh(sheet,fragment,drape) {
   if(!drape?.projected || drape.projected.length!==fragment.triangles.length)return null;
-  const nodes=[],triangles=[],edges=[],byUV=new Map(),byEdge=new Map();
+  const nodes=[],triangles=[],edges=[],byVertex=new Map(),byEdge=new Map();
   const uvKey=(u,v)=>Math.round(u*sheet.width)+(sheet.width+1)*Math.round(v*sheet.height);
   const oldEdges=new Map();
   const keyFor=(a,b)=>a<b?a+','+b:b+','+a;
@@ -304,9 +315,11 @@ function tornMesh(sheet,fragment,drape) {
     const ids=[];
     for(let k=0;k<3;k++){
       const j=2*k,u=uv[j],t=uv[j+1],key=uvKey(u,t);
-      let id=byUV.get(key);
+      // Two lips of a tear may share the same texture UV and have distinct poses.
+      const vertex=drape.vertexIds?.[f]?.[k]??key;
+      let id=byVertex.get(vertex);
       if(id===undefined){
-        id=nodes.length;byUV.set(key,id);
+        id=nodes.length;byVertex.set(vertex,id);
         nodes.push({u,v:t,key,startX:xy[j],startY:xy[j+1],startZ:z[k],
           vx:v?.[j]||0,vy:v?.[j+1]||0,x:xy[j],y:xy[j+1]+.42*z[k],z:z[k]});
       }
@@ -326,21 +339,20 @@ function tornMesh(sheet,fragment,drape) {
     triangles.push({i:ids,edges:sides,active:true});
   }
   const mesh={nodes,triangles,edges,partialGeometry:true,seed:sheet.seed,done:false,contact:null};
-  return {mesh,byUV,uvKey};
+  return {mesh,byVertex,uvKey};
 }
 
-export function captureDrape(sheet, fragment, drape, grip, rect, pose) {
+export function captureDrape(sheet, fragment, drape, grip, rect) {
   const geometry=tornMesh(sheet,fragment,drape);
   if(!geometry)return null;
-  const {mesh,byUV,uvKey}=geometry,{nodes}=mesh;
+  const {mesh,byVertex,uvKey}=geometry,{nodes}=mesh;
   const gripNodes=sheet.triangles[grip.face].i.map(id=>{
-    const n=sheet.nodes[id];return nodes[byUV.get(uvKey(n.u,n.v))];
+    const n=sheet.nodes[id];return nodes[byVertex.get(drape.vertexIds?id:uvKey(n.u,n.v))];
   });
   if(gripNodes.some(n=>!n))return null;
   const mean=key=>gripNodes.reduce((sum,n,i)=>sum+n[key]*grip.weights[i],0);
   const origin={x:mean('startX'),y:mean('startY'),vx:mean('vx'),vy:mean('vy')};
   const anchor={u:grip.baseU,v:grip.baseV};
-  const offset={x:origin.x-(pose.x-rect.x)/rect.w,y:origin.y-(pose.y-rect.y)/rect.h};
   let dot=0,cross=0,torque=0,radiusSquared=0;
   for(const n of nodes){
     const ox=(n.u-anchor.u)*rect.w,oy=(n.v-anchor.v)*rect.h;
@@ -349,24 +361,25 @@ export function captureDrape(sheet, fragment, drape, grip, rect, pose) {
     torque+=px*(n.vy-origin.vy)*rect.h-py*(n.vx-origin.vx)*rect.w;
     radiusSquared+=px*px+py*py;
   }
-  const radius=nodes.reduce((m,n)=>Math.max(m,Math.hypot((n.startX-origin.x+offset.x)*rect.w,
-    (n.startY-origin.y+offset.y)*rect.h)),0);
+  const radius=nodes.reduce((m,n)=>Math.max(m,Math.hypot((n.startX-origin.x)*rect.w,
+    (n.startY-origin.y)*rect.h)),0);
   function sample(rect,pose,progress,age,mapFree) {
     const blend=ease(progress/.92);
     // The velocity relative to the jaw survives release and dissipates.
     // Translation of the jaw itself is supplied live by the pointer.
     const carry=age*Math.exp(-age*10)*(1-blend);
-    const hold=1-ease(progress*2);
     for(const n of nodes) {
       const free=mapFree(n.u,n.v);
-      const sx=n.startX-origin.x+offset.x*hold,sy=n.startY-origin.y+offset.y*hold;
+      const sx=n.startX-origin.x,sy=n.startY-origin.y;
       const x=mix(sx,free.x/rect.w,blend)+clamp((n.vx-origin.vx)*carry,-.09,.09);
       const y=mix(sy,free.y/rect.h,blend)+clamp((n.vy-origin.vy)*carry,-.09,.09);
       n.x=anchor.u+x;n.z=mix(n.startZ,free.z,blend);
       n.y=anchor.v+y+.42*n.z;
     }
-    mesh.contact={u:anchor.u+offset.x*hold,v:anchor.v+offset.y*hold};
-    return {mesh,rect:{x:pose.x-anchor.u*rect.w,y:pose.y-anchor.v*rect.h,w:rect.w,h:rect.h},
+    // Keep the exact barycentric point held between the jaws even while the
+    // rest of its triangle changes shape during the release into free swing.
+    mesh.contact={u:mean('x'),v:mean('y')-.42*mean('z')};
+    return {mesh,rect:{x:pose.x-mesh.contact.u*rect.w,y:pose.y-mesh.contact.v*rect.h,w:rect.w,h:rect.h},
       pose:{...pose,grip:mix(pose.grip||1,1,blend)}};
   }
   return {
@@ -385,10 +398,10 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
   let viewW=1,viewH=1,dpr=1,alive=true,frame=0,sheet=null,base=null,sprite=null,tones=null;
   let healedSkin=null, hanging=null, motionPendingSave=false;
   const falling=[];
-  let camera=1,pose=null,holding=false,deltaTarget=null,slipGate=false;
+  let camera=1,pose=null,holding=false,slipGate=false;
   let pair=null;
   let mouse=false,mouseSpacing=CLOSED_SPACING,completeCalled=Boolean(saved?.done),loadError=false,initialTime=0,demoStarted=false;
-  let lastPoint=null,lastRender=0,demoDone=false,lastCommit=0,pendingTouch=false;
+  let lastRender=0,demoDone=false,lastCommit=0,pendingTouch=false;
   let panX=0,panY=0,viewLeft=0,viewTop=0;
   const previousTouchAction=canvas.style.touchAction;
   canvas.style.touchAction='none';
@@ -443,10 +456,15 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
             y:clamp(c.y+47,38,Math.max(38,viewH-175)),spacing:REST_SPACING,
             rotation:TOOL_ANGLE,displayScale:.62,atRest:true};
   }
-  let slipOffset=null;
-  function atMaterial(p,contact=sheet?.contact){
-    if(!p||!contact)return p;
-    return {...p,...project(contact.u,contact.v)};
+  function checkCameraGrip() {
+    if(!holding||!sheet.contact||!pose)return;
+    const point=project(sheet.contact.u,sheet.contact.v);
+    // Camera bounds can prevent a zoom/resize from keeping this exact anchor.
+    // Release cleanly without passing that camera displacement into the solver.
+    if(Math.hypot(point.x-pose.x,point.y-pose.y)>.75){
+      release(!demo,false);
+      slipGate=true;
+    }
   }
   function parkTool(){
     if(!pose || pose.atRest)return;
@@ -479,12 +497,11 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
       pose.x=clamp(mouse?pose.x+shiftX:pose.x*viewW/oldW,0,viewW);
       pose.y=clamp(mouse?pose.y+shiftY:pose.y*viewH/oldH,0,viewH);
     }
-    if(active&&pose&&lastPoint)lastPoint={x:pose.midX??pose.x,y:pose.midY??pose.y,tipX:pose.x,tipY:pose.y};
     const to=active&&pose?pose:{x:viewW/2,y:viewH/2},r=initialRect();
     const next=placeCamera(camera,to.x-(from.x-previous.x)/previous.w*r.w*camera,
                                   to.y-(from.y-previous.y)/previous.h*r.h*camera);
     panX=next.x;panY=next.y;
-    frameSoon();
+    checkCameraGrip();frameSoon();
   }
   function manualZoom(){
     const percent=zoomInput.valueAsNumber;
@@ -492,19 +509,11 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
     const nextScale=clamp(percent/100,1,5);
     if(nextScale===camera)return;
     const old=photoRect(),ratio=nextScale/camera;
-    const cx=viewW/2,cy=viewH/2;
+    // A live grip stays on its photographed UV; an ordinary zoom uses the viewport center.
+    const cx=holding&&pose?pose.x:viewW/2,cy=holding&&pose?pose.y:viewH/2;
     const next=placeCamera(nextScale,cx-(cx-old.x)*ratio,cy-(cy-old.y)*ratio);
     camera=nextScale;panX=next.x;panY=next.y;
-    // A change in camera scale moves the photographed sheet and its visible
-    // contact together; the physical pointer displacement remains zero.
-    if(demo&&lastPoint){
-      // The scripted hand lives on the photograph, so its reference point
-      // follows a manual zoom without counting it as tutorial movement.
-      const now=photoRect();
-      const remap=(value,key,extent)=>now[key]+(value-old[key])/old[extent]*now[extent];
-      lastPoint.x=remap(lastPoint.x,'x','w');lastPoint.y=remap(lastPoint.y,'y','h');
-      lastPoint.tipX=remap(lastPoint.tipX,'x','w');lastPoint.tipY=remap(lastPoint.tipY,'y','h');
-    }
+    checkCameraGrip();
     frameSoon();
   }
   function drawerFragment(f) {
@@ -529,12 +538,7 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
     const p=sheet.triangles[face].i.map(i=>sheet.nodes[i]);
     // Material UVs identify the triangle even when the gripped point lies on
     // a shared edge, or the deformed footprint overlaps a neighboring chip.
-    const index=fragment.triangles.findIndex(t=>t.every(([u,v],i)=>u===p[i].u && v===p[i].v));
-    if(index<0)return null;
-    const projected=fragment.drape.projected[index];
-    let u=0,v=0;
-    for(let i=0;i<3;i++){u+=grasp.weights[i]*projected[2*i];v+=grasp.weights[i]*projected[2*i+1];}
-    return {u,v};
+    return fragment.triangles.some(t=>t.every(([u,v],i)=>u===p[i].u && v===p[i].v));
   }
   function addFall(bounds,paint,velocity){
     if(document.hidden)return;
@@ -561,13 +565,17 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
       c=>renderSheet(c,mesh,tones,rect,pose),{x:vx/mesh.nodes.length,y:vy/mesh.nodes.length});
   }
   function dropHeld(){
-    const held=hanging,shown=held.shown;
-    const {rect,pose,now}=shown,b=held.fragment.bounds;
+    const held=hanging,shown=held.shown,rect=patchRect(),now=performance.now();
+    const b=held.fragment.bounds;
+    const dt=(now-shown.now)/1000;
+    const moved=pose.x!==shown.pose.x||pose.y!==shown.pose.y;
+    const vx=moved&&dt>.001?(pose.x-shown.pose.x)/dt:shown.vx;
+    const vy=moved&&dt>.001?(pose.y-shown.pose.y)/dt:shown.vy;
     const span=Math.hypot((b.u1-b.u0)*rect.w,(b.v1-b.v0)*rect.h);
     const radius=Math.max(span*1.8,held.transfer?.radius||0)+16;
     const bounds={left:pose.x-radius,top:pose.y-radius,right:pose.x+radius,bottom:pose.y+radius};
     addFall(bounds,c=>drawHanging(c,sprite,rect,{...held,airborne:true},pose,now,tones),
-      {x:shown.vx,y:shown.vy,spin:held.swing?.velocity});
+      {x:vx,y:vy,spin:held.swing?.velocity});
   }
   function commit(fragments=[]) {
     if(!sheet||demo)return;
@@ -583,10 +591,10 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
   }
   function release(save,animate=true) {
     const had=holding, freed=hanging?.fragment;
-    if(had&&sheet){pose=atMaterial(pose);sheet.release();}
+    if(had&&sheet)sheet.release();
     if(hanging&&animate)dropHeld();
     hanging=null;
-    holding=false;deltaTarget=null;lastPoint=null;slipGate=false;slipOffset=null;
+    holding=false;slipGate=false;
     if(save && (had||freed||motionPendingSave)){commit(freed?[freed]:[]);motionPendingSave=false;}
     frameSoon();
   }
@@ -594,31 +602,15 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
     if(!sheet||sheet.done||slipGate)return false;
     const uv=world(p),r=patchRect();
     if(p.grip<.80) return false;
-    // Allow about one fingertip of approach on the wide establishing shot. Always
-    // use the true nearest active mesh point; transparent holes stay untouchable.
-    let u=uv.u,v=uv.v;
-    if(!sheet.grab(u,v)) {
-      let best=Infinity, nearest=null;
-      for(const tri of sheet.triangles) {
-        if(!tri.active)continue;
-        for(const i of tri.i) {
-          const n=sheet.nodes[i],nu=n.x,nv=n.y-.42*n.z;
-          const d=Math.hypot((nu-u)*r.w,(nv-v)*r.h);
-          if(d<best){best=d;nearest={u:nu,v:nv};}
-        }
-      }
-      if(!nearest||best>Math.min(12,Math.max(5,Math.min(r.w,r.h)*.10))||!sheet.grab(nearest.u,nearest.v))return false;
-      u=nearest.u;v=nearest.v;
-    }
-    deltaTarget={u,v};
-    lastPoint={x:p.midX??p.x,y:p.midY??p.y,tipX:p.x,tipY:p.y};holding=true;
-    return true;
+    // A subpixel allowance keeps the visible antialiased rim pickable without
+    // claiming a distant piece of material or changing where the jaw is drawn.
+    holding=sheet.grab(uv.u,uv.v,.35/Math.max(r.w,r.h));
+    return holding;
   }
   function act(p) {
-    if(slipOffset)p={...p,x:p.x+slipOffset.x,y:p.y+slipOffset.y};
+    const previous=pose;
     pose=p;
     if(hanging) {
-      pose={...p,x:p.x+hanging.offsetX,y:p.y+hanging.offsetY};
       if(p.grip<.58)release(!demo);
       frameSoon();return;
     }
@@ -627,25 +619,17 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
     if(!holding) {
       take(p);frameSoon();return;
     }
-    const r=patchRect();
-    const mx=p.midX??p.x,my=p.midY??p.y;
-    const dx=mx-lastPoint.x,dy=my-lastPoint.y;
-    // Only the actual motion of this gesture can move the held mesh.
-    // A slider change or a prior one-finger camera pan contributes no pull.
-    deltaTarget.u+=(p.x-lastPoint.tipX)/r.w;deltaTarget.v+=(p.y-lastPoint.tipY)/r.h;
-    lastPoint={x:mx,y:my,tipX:p.x,tipY:p.y};
+    const r=patchRect(),target=world(p);
+    const dx=p.x-previous.x,dy=p.y-previous.y;
     const grasp=sheet.held,pinch=sheet.contact;
     const startAngle=grasp?graspAngle(grasp.face,r):0;
-    const result=sheet.move(deltaTarget.u,deltaTarget.v,p.grip,
-      {du:dx/r.w,dv:dy/r.h});
+    const result=sheet.move(target.u,target.v,p.grip,{du:dx/r.w,dv:dy/r.h});
     const released=[];
     for(const f of result.fragments){
       const fragment=drawerFragment(f);
-      const graspPoint=grasp&&!hanging?graspInFragment(f,grasp):null;
-      if(graspPoint){
-        pose=atMaterial(p,graspPoint);
-        const transfer=captureDrape(sheet,fragment,f.drape,grasp,r,pose);
-        hanging={fragment,anchor:{u:grasp.baseU,v:grasp.baseV},transfer,offsetX:pose.x-p.x,offsetY:pose.y-p.y,
+      if(grasp&&!hanging&&graspInFragment(f,grasp)){
+        const transfer=captureDrape(sheet,fragment,f.drape,grasp,r);
+        hanging={fragment,anchor:{u:grasp.baseU,v:grasp.baseV},transfer,
           shown:{rect:r,pose,now:performance.now(),vx:0,vy:0},
           startAngle:transfer?.startAngle??startAngle,startVelocity:transfer?.startVelocity||0};
       }else{
@@ -653,12 +637,10 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
         dropTorn(fragment,f.drape,r,p,pinch);
       }
     }
-    if(!sheet.contact||sheet.done){
-      if(!hanging&&pinch){
-        pose=atMaterial(p,pinch);
-        slipOffset={x:(slipOffset?.x||0)+pose.x-p.x,y:(slipOffset?.y||0)+pose.y-p.y};
-      }
-      holding=false;slipGate=true;deltaTarget=null;
+    if(!sheet.held||sheet.done){
+      holding=false;
+      // An already-open pair can close again on its very next input sample.
+      slipGate=p.grip>=.58;
     }
     if(!demo && (result.fragments?.length||!holding||((dx||dy)&&performance.now()-lastCommit>=100)))commit(released);
     frameSoon();
@@ -679,7 +661,7 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
   function pointerDown(e){
     if(loadError){load();return;}
     if(demo){if(initialTime && performance.now()-initialTime>450)finishDemo();return;}
-    if(!sheet||(sheet.done&&!hanging))return;
+    if(!sheet)return;
     const p=loc(e);
     if(e.pointerType==='mouse'){
       if(e.button!==0||points.size)return;
@@ -745,6 +727,7 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
     if(mouse)act(p);else{pose=p;frameSoon();}
   }
   function resetInput(){
+    if(pendingTouch&&pair){pendingTouch=false;touchPose(false);}
     points.clear();pair=null;gesture.reset();mouse=false;release(true,false);parkTool();pendingTouch=false;
   }
   function finishDemo() {
@@ -790,8 +773,7 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
       const r=photoRect();ctx.drawImage(base,r.x,r.y,r.w,r.h);
       const patch=patchRect();
       drawRevealedSkin(ctx,healedSkin,sheet,patch);
-      const tool=holding?atMaterial(pose):pose;
-      renderSheet(ctx,sheet,tones,patch,tool);
+      renderSheet(ctx,sheet,tones,patch,pose);
       if(falling.length){
         drawFallingChips(ctx,falling,now,viewH);
         if(falling.length)frameSoon();
@@ -802,7 +784,7 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
         hanging.shown={rect:patch,pose:{...pose},now,vx,vy};
         if(drawHanging(ctx,sprite,patch,hanging,pose,now,tones))frameSoon();
       }
-      drawTweezers(ctx,tool||resting());
+      drawTweezers(ctx,pose||resting());
     }else if(loadError){
       ctx.fillStyle='#633944';ctx.textAlign='center';ctx.font='15px sans-serif';
       ctx.fillText('画像を読み込めませんでした',viewW/2,viewH/2-12);
