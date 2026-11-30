@@ -28,7 +28,18 @@ export function gripForSpacing(spacing) {
   return clamp(contact+.027*tighter,0,1.75);
 }
 
-export function createClosureHaptics(vibrate = ms => globalThis.navigator?.vibrate?.(ms)) {
+const vibrateDevice = ms => {
+  const device = globalThis.navigator;
+  return typeof device?.vibrate === 'function' && device.vibrate(ms);
+};
+// A new Vibration API request replaces the motor's current pattern. Keep the
+// closure click from interrupting sustained resistance on the same motor.
+const activeResistance = new WeakMap();
+function pulse(vibrate, duration) {
+  try { return vibrate(duration) !== false; } catch { return false; }
+}
+
+export function createClosureHaptics(vibrate = vibrateDevice) {
   const lower = CLOSED_SPACING - CLOSED_TOLERANCE;
   const upper = CLOSED_SPACING + CLOSED_TOLERANCE;
   let latched = false, firstSample = true;
@@ -43,11 +54,41 @@ export function createClosureHaptics(vibrate = ms => globalThis.navigator?.vibra
       latched = true;
       // Initially overcompressed fingers have already passed closure. Latch
       // them silently so opening back into the target band never gives a cue.
-      if (!firstSample || spacing >= lower) {
-        try { vibrate(12); } catch { /* Haptic output can be disabled by the host. */ }
+      if ((!firstSample || spacing >= lower) && !activeResistance.has(vibrate)) {
+        pulse(vibrate, 12);
       }
     }
     firstSample = false;
+  }
+  return {sample, reset};
+}
+
+export function createResistanceHaptics(vibrate = vibrateDevice, timers = globalThis) {
+  let current = null;
+  function reset() {
+    const run = current;
+    if (!run) return;
+    current = null;
+    if (run.timer !== null) timers.clearTimeout(run.timer);
+    if (activeResistance.get(vibrate) === run) {
+      activeResistance.delete(vibrate);
+      pulse(vibrate, 0);
+    }
+  }
+  function sample(resisting) {
+    if (!resisting) { reset(); return; }
+    if (current) return;
+    const run = {timer:null};
+    current = run;
+    if (!pulse(vibrate, 1000)) return;
+    activeResistance.set(vibrate, run);
+    // Renew before the segment expires, even if neither finger moves.
+    function renew() {
+      run.timer = null;
+      if (activeResistance.get(vibrate) !== run) return;
+      if (pulse(vibrate, 1000)) run.timer = timers.setTimeout(renew, 800);
+    }
+    run.timer = timers.setTimeout(renew, 800);
   }
   return {sample, reset};
 }

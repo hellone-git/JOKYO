@@ -2,7 +2,7 @@ import {captureFallingChip,drawFallingChips} from './falling-chips.js';
 import {PeelSheet} from './physics.js';
 import {prepareCrustRelief,crustDepthPx,drawCrustStack,drawHanging} from './crust-relief.js';
 import {createHealedSkin, drawRevealedSkin} from './healed-skin.js';
-import {CLOSED_SPACING, REST_SPACING, MAX_SPACING, TOOL_ANGLE, createClosureHaptics, createToolGesture, drawTweezers, gripForSpacing} from './tweezers.js';
+import {CLOSED_SPACING, REST_SPACING, MAX_SPACING, TOOL_ANGLE, createClosureHaptics, createResistanceHaptics, createToolGesture, drawTweezers, gripForSpacing} from './tweezers.js';
 
 const clamp = (v,a,b) => Math.max(a,Math.min(b,v));
 const mix = (a,b,t) => a+(b-a)*t;
@@ -395,10 +395,11 @@ export function captureDrape(sheet, fragment, drape, grip, rect) {
 export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onDemoEnd,onError,zoomInput}) {
   const ctx=canvas.getContext('2d',{alpha:false});
   const points=new Map(), gesture=createToolGesture(), closureHaptics=createClosureHaptics();
+  const resistanceHaptics=createResistanceHaptics();
   let viewW=1,viewH=1,dpr=1,alive=true,frame=0,sheet=null,base=null,sprite=null,tones=null;
   let healedSkin=null, hanging=null, motionPendingSave=false;
   const falling=[];
-  let camera=1,pose=null,holding=false,slipGate=false;
+  let camera=1,pose=null,holding=false,caught=false,slipGate=false;
   let pair=null;
   let mouse=false,mouseSpacing=CLOSED_SPACING,completeCalled=Boolean(saved?.done),loadError=false,initialTime=0,demoStarted=false;
   let lastRender=0,demoDone=false,lastCommit=0,pendingTouch=false;
@@ -456,11 +457,15 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
             y:clamp(c.y+47,38,Math.max(38,viewH-175)),spacing:REST_SPACING,
             rotation:TOOL_ANGLE,displayScale:.62,atRest:true};
   }
-  function checkCameraGrip() {
-    if(!holding||!sheet.contact||!pose)return;
-    const point=project(sheet.contact.u,sheet.contact.v);
-    // Camera bounds can prevent a zoom/resize from keeping this exact anchor.
-    // Release cleanly without passing that camera displacement into the solver.
+  function visibleTool() {
+    const contact=caught&&sheet?.contact;
+    return contact?{...pose,...project(contact.u,contact.v)}:pose;
+  }
+  function checkCameraGrip(rawUV) {
+    if(!rawUV)return;
+    // A hard anchor deliberately trails the fingers. Compare with the raw target
+    // to detect camera clamping without spending fictitious peel work.
+    const point=project(rawUV.u,rawUV.v);
     if(Math.hypot(point.x-pose.x,point.y-pose.y)>.75){
       release(!demo,false);
       slipGate=true;
@@ -480,7 +485,7 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
     const left=b.left||0,top=b.top||0;
     if(Math.abs(b.width-viewW)<.2&&Math.abs(b.height-viewH)<.2&&dpr===pixelRatio&&left===viewLeft&&top===viewTop)return;
     const first=viewW===1 && viewH===1,active=!!pair||mouse;
-    const previous=photoRect();
+    const previous=photoRect(),rawUV=holding?world(pose):null;
     const oldW=viewW,oldH=viewH;
     const from=active&&pose?{x:pose.x,y:pose.y}:{x:oldW/2,y:oldH/2};
     const shiftX=viewLeft-left,shiftY=viewTop-top;
@@ -501,19 +506,19 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
     const next=placeCamera(camera,to.x-(from.x-previous.x)/previous.w*r.w*camera,
                                   to.y-(from.y-previous.y)/previous.h*r.h*camera);
     panX=next.x;panY=next.y;
-    checkCameraGrip();frameSoon();
+    checkCameraGrip(rawUV);frameSoon();
   }
   function manualZoom(){
     const percent=zoomInput.valueAsNumber;
     if(!Number.isFinite(percent))return;
     const nextScale=clamp(percent/100,1,5);
     if(nextScale===camera)return;
-    const old=photoRect(),ratio=nextScale/camera;
+    const old=photoRect(),ratio=nextScale/camera,rawUV=holding?world(pose):null;
     // A live grip stays on its photographed UV; an ordinary zoom uses the viewport center.
     const cx=holding&&pose?pose.x:viewW/2,cy=holding&&pose?pose.y:viewH/2;
     const next=placeCamera(nextScale,cx-(cx-old.x)*ratio,cy-(cy-old.y)*ratio);
     camera=nextScale;panX=next.x;panY=next.y;
-    checkCameraGrip();
+    checkCameraGrip(rawUV);
     frameSoon();
   }
   function drawerFragment(f) {
@@ -591,6 +596,9 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
   }
   function release(save,animate=true) {
     const had=holding, freed=hanging?.fragment;
+    if(caught)pose=visibleTool();
+    caught=false;
+    resistanceHaptics.reset();
     if(had&&sheet)sheet.release();
     if(hanging&&animate)dropHeld();
     hanging=null;
@@ -607,7 +615,7 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
     holding=sheet.grab(uv.u,uv.v,.35/Math.max(r.w,r.h));
     return holding;
   }
-  function act(p) {
+  function act(p,liveTouch=false) {
     const previous=pose;
     pose=p;
     if(hanging) {
@@ -623,7 +631,11 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
     const dx=p.x-previous.x,dy=p.y-previous.y;
     const grasp=sheet.held,pinch=sheet.contact;
     const startAngle=grasp?graspAngle(grasp.face,r):0;
-    const result=sheet.move(target.u,target.v,p.grip,{du:dx/r.w,dv:dy/r.h});
+    const result=sheet.move(target.u,target.v,p.grip,{du:dx/r.w,dv:dy/r.h,width:r.w,height:r.h});
+    // Keep the raw target for the next event. The physical contact supplies a
+    // temporary drawing position only while a hard bond actively resists it.
+    caught=!!sheet.held&&result.resistance>0;
+    if(liveTouch)resistanceHaptics.sample(caught);
     const released=[];
     for(const f of result.fragments){
       const fragment=drawerFragment(f);
@@ -638,7 +650,7 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
       }
     }
     if(!sheet.held||sheet.done){
-      holding=false;
+      holding=false;caught=false;resistanceHaptics.reset();
       // An already-open pair can close again on its very next input sample.
       slipGate=p.grip>=.58;
     }
@@ -653,8 +665,9 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
     if(!pair)return;
     const a=points.get(pair[0]),b=points.get(pair[1]);
     const next=gesture.pose(a,b,{width:viewW,height:viewH});
-    if(live&&a.pointerType==='touch'&&b.pointerType==='touch')closureHaptics.sample(next.spacing);
-    act(next);
+    const liveTouch=live&&a.pointerType==='touch'&&b.pointerType==='touch';
+    if(liveTouch)closureHaptics.sample(next.spacing);
+    act(next,liveTouch);
   }
   function mousePose(p){return {...p,rotation:TOOL_ANGLE,
                                   spacing:mouseSpacing,grip:gripForSpacing(mouseSpacing)};}
@@ -671,7 +684,7 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
       points.set(e.pointerId,p);
       if(points.size===2){
         pair=Array.from(points.keys());gesture.reset();
-        closureHaptics.reset();
+        closureHaptics.reset();resistanceHaptics.reset();
         touchPose();
       }
     }
@@ -719,7 +732,7 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
     frameSoon();
   }
   function wheel(e) {
-    if(demo||!sheet||e.ctrlKey)return;
+    if(demo||!sheet||points.size||e.ctrlKey)return;
     e.preventDefault();
     const amount=clamp(e.deltaY*(e.deltaMode===1?.9:e.deltaMode===2?5:.055),-10,10);
     mouseSpacing=clamp(mouseSpacing+amount,CLOSED_SPACING-38,MAX_SPACING);
@@ -773,7 +786,8 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
       const r=photoRect();ctx.drawImage(base,r.x,r.y,r.w,r.h);
       const patch=patchRect();
       drawRevealedSkin(ctx,healedSkin,sheet,patch);
-      renderSheet(ctx,sheet,tones,patch,pose);
+      const tool=visibleTool();
+      renderSheet(ctx,sheet,tones,patch,tool);
       if(falling.length){
         drawFallingChips(ctx,falling,now,viewH);
         if(falling.length)frameSoon();
@@ -784,7 +798,7 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
         hanging.shown={rect:patch,pose:{...pose},now,vx,vy};
         if(drawHanging(ctx,sprite,patch,hanging,pose,now,tones))frameSoon();
       }
-      drawTweezers(ctx,pose||resting());
+      drawTweezers(ctx,tool||resting());
     }else if(loadError){
       ctx.fillStyle='#633944';ctx.textAlign='center';ctx.font='15px sans-serif';
       ctx.fillText('画像を読み込めませんでした',viewW/2,viewH/2-12);
@@ -832,6 +846,7 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
   ro?.observe(canvas);resize();load();
   return ()=>{
     if(!alive)return;
+    resistanceHaptics.reset();
     if(holding||hanging||motionPendingSave)release(true,false);
     falling.length=0;
     alive=false;points.clear();ro?.disconnect();cancelAnimationFrame(frame);

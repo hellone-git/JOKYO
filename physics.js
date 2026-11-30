@@ -11,7 +11,7 @@ const noise = (index, seed) => {
   hash = Math.imul(hash ^ (hash >>> 16), 0x45d9f3b);
   return ((hash ^ (hash >>> 16)) >>> 0)/4294967295;
 };
-const emptyMotion = () => ({fragments:[], advance:0, slip:0, stress:0});
+const emptyMotion = () => ({fragments:[], advance:0, slip:0, stress:0, resistance:0});
 const keyFor = (a,b) => a < b ? a+','+b : b+','+a;
 const projectedY = node => node.y - node.z*HEIGHT_PROJECTION;
 const savedCoordinate = value => Number(value.toFixed(6)) || 0;
@@ -332,7 +332,7 @@ export class PeelSheet {
       }
     }
     if(face<0||nearest>Math.max(0,tolerance)**2)return false;
-    const t=this.triangles[face], h={face,weights,baseU:0,baseV:0,prevU:u,prevV:v,
+    const t=this.triangles[face], h={face,weights,baseU:0,baseV:0,prevU:u,prevV:v,goalU:u,goalV:v,
       driftX:0,driftY:0,pullX:0,pullY:0,frontX:0,frontY:0,referenceX:0,referenceY:0,totalTravel:0,slip:0,inX:0,inY:0};
     t.i.forEach((n,k)=>{h.baseU+=this.nodes[n].u*weights[k];h.baseV+=this.nodes[n].v*weights[k];});
     this.held=h;this._skinGoals=null;
@@ -367,6 +367,13 @@ export class PeelSheet {
     h.order=scored; h.orderAt=0; h.sortedX=dx; h.sortedY=dy;
   }
 
+  _anchorResistance(h) {
+    // After most of the sheet is free, a narrow last strip carries its load.
+    const finish=1-ease(h.attachedCount/(.24*h.faces.length));
+    const lastAnchorWork=.045*h.frontWork/Math.max(1,h.attachedCount);
+    return 1+finish*(2.6+lastAnchorWork);
+  }
+
   _peelBonds(h,energy,dx,dy,stretch) {
     if(energy<=0)return 0;
     if(!Number.isFinite(h.sortedX) || h.sortedX*dx+h.sortedY*dy<.98)this._sortPeel(h,dx,dy);
@@ -380,13 +387,7 @@ export class PeelSheet {
       if(candidate.reach>reach)break;
       const face=this.triangles[candidate.f];
       if(face.bond<=0){h.orderAt++;continue;}
-      // The final strip stays anchored as the supporting area narrows. This
-      // resistance follows persisted skin bonds and survives lifting/regripping.
-      const finish=1-ease(h.attachedCount/(.24*h.faces.length));
-      // Concentrating the whole sheet's load on the last triangle must still
-      // require a perceptible pull, even when regripping directly on that bond.
-      const lastAnchorWork=.045*h.frontWork/Math.max(1,h.attachedCount);
-      const resistance=1+finish*(2.6+lastAnchorWork);
+      const resistance=this._anchorResistance(h);
       const plate=face.plate?this._loadedPlate(candidate.f,h,reach):null;
       if(plate){
         // Accumulate work as residual bond strength on the actual faces. No
@@ -406,6 +407,56 @@ export class PeelSheet {
       }
     }
     return freed;
+  }
+
+  // Static adhesion on an actual hard tooth at the peel front. The free jaw
+  // target is in UV; screen scale bounds its visible breakaway distance. A
+  // scripted kinematic move without a screen drag still imposes its given pose.
+  _resistFront(h,dx,dy,stretch,step,traction,energy,transport) {
+    const released={held:false,freed:0,left:1};
+    if(!this.gauges || !(transport?.width>0 && transport.height>0))return released;
+    let tooth=h.stuck;
+    if(tooth && (tooth.dx*dx+tooth.dy*dy<.25 || h.slip>.22 || traction<.06)){
+      // Backing off unloads static friction; only the work already paid into
+      // the skin bond persists. Reversing a few times cannot ratchet the jaw.
+      h.stuck=null;h.rearm=h.totalTravel+.085;
+      return released;
+    }
+    if(!tooth){
+      if(traction<.18 || h.slip>.12 || h.totalTravel<(h.rearm??.012))return released;
+      if(!Number.isFinite(h.sortedX) || h.sortedX*dx+h.sortedY*dy<.98)this._sortPeel(h,dx,dy);
+      while(h.orderAt<h.order.length && this.triangles[h.order[h.orderAt].f].bond<=0)h.orderAt++;
+      const lead=h.order[h.orderAt];
+      const reach=Math.min(.05,.68/Math.min(this.width,this.height))+stretch*.53;
+      if(!lead || lead.reach>reach)return released;
+      const face=this.triangles[lead.f];
+      if(face.hardness<.74 || face.bond<.24)return released;
+      const faces=this._loadedPlate(lead.f,h,reach)??[lead.f];
+      const strength=faces.reduce((sum,id)=>sum+this.triangles[id].bond*this.triangles[id].adhesion,0)/faces.length;
+      // Thickness, the surviving bond and supporting plate determine how much
+      // relative input travel the tooth can resist. The upper screen limit also
+      // keeps a close-up from magnifying a short catch into a long lock.
+      const uvBudget=(.016+.027*face.hardness)*Math.min(1.2,strength)*this.stiffness;
+      tooth={faces,dx,dy,left:1,uvBudget,cost:strength*faces.length*this._anchorResistance(h),signal:.45+.55*face.hardness};
+      h.stuck=tooth;
+    }
+    const screenStep=step*Math.hypot(dx*transport.width,dy*transport.height);
+    const spent=Math.max(step/tooth.uvBudget,screenStep/8);
+    const before=tooth.left, used=Math.min(1,before/spent);
+    // The tooth cannot consume more adhesion energy than this translation
+    // delivered, even if a very large zoom exhausts its static travel first.
+    const fraction=Math.min(1,spent/before,energy*used/tooth.cost);
+    tooth.cost*=1-fraction;
+    tooth.left=Math.max(0,before-spent);
+    for(const id of tooth.faces)this.triangles[id].bond*=1-fraction;
+    if(tooth.left>1e-8)return {held:true,freed:0,left:0};
+    h.stuck=null;h.rearm=h.totalTravel+.085;
+    let freed=0;
+    if(tooth.cost<1e-8){
+      for(const id of tooth.faces)this.triangles[id].bond=0;
+      freed=tooth.faces.length;h.attachedCount-=freed;
+    }
+    return {held:false,freed,left:1-used};
   }
 
   _tear(h,dx,dy,shear,pressure,travel) {
@@ -909,10 +960,11 @@ export class PeelSheet {
     }
     const pressure=ease((grip-1.10)/.55);
     out.stress=pressure; out.slip=h.slip;
-    if(travel<.0006){
+    if(travel<(transport?.width>0&&transport.height>0?1e-8:.0006)){
       if(transport && tipTravel>=.0006){
         out.slip=1;this.release();
       }
+      out.resistance=this.held?.stuck?.signal??0;
       return out;
     }
     // Sampling is in path-length increments so frame rate does not set the
@@ -939,8 +991,6 @@ export class PeelSheet {
       out.slip=h.slip;
       if(h.slip>=1){this.release();break;}
       const stick=(1-weak)**2;
-      const along=mx/parts, across=my/parts;
-      h.driftX+=along*(1-h.slip*.8); h.driftY+=across*(1-h.slip*.8);
       h.pullX+=dx*step*(1-h.slip*.8); h.pullY+=dy*step*(1-h.slip*.8);
       const stretch=Math.hypot(h.pullX,h.pullY);
       // Slack consumes initial travel and small back-and-forth jitter does
@@ -950,13 +1000,18 @@ export class PeelSheet {
       h.frontX+=dx*sampledStep*(1-h.slip*.8);
       h.frontY+=dy*sampledStep*(1-h.slip*.8);
       const energy=sampledStep*h.frontWork*stick*traction*(1-.57*load)/this.stiffness;
-      let freed=this._peelBonds(h,energy,dx,dy,Math.hypot(h.frontX,h.frontY));
+      const front=Math.hypot(h.frontX,h.frontY);
+      const resistance=this._resistFront(h,dx,dy,front,sampledStep,traction*stick,energy,transport);
+      if(resistance.held)continue;
+      let freed=resistance.freed+this._peelBonds(h,energy*resistance.left,dx,dy,front);
+      const goalU=fromU+mx*(k+1)/parts,goalV=fromV+my*(k+1)/parts;
+      h.driftX+=(goalU-h.goalU)*(1-h.slip*.8);h.driftY+=(goalV-h.goalV)*(1-h.slip*.8);
+      h.goalU=goalU;h.goalV=goalV;
       const old=h.faces;
-      const cracked=this._tear(h,dx,dy,shear*stick,pressure*stick,step);
+      const cracked=this._tear(h,dx,dy,shear*stick,pressure*stick,step*resistance.left);
       if(cracked){this._splitFans(h.nodes);this._refreshDomain();}
       if(freed||cracked)this._syncAnchors();
       this._deform(h,grip);
-      const goalU=fromU+mx*(k+1)/parts,goalV=fromV+my*(k+1)/parts;
       freed+=this._followGrip(h,goalU,goalV,grip,sampledStep);
       out.advance+=freed/this.total;
       if(h.torn)out.fragments.push(h.torn);
@@ -978,6 +1033,7 @@ export class PeelSheet {
       }
       if(h.lost){out.slip=1;this.release();break;}
     }
+    out.resistance=this.held?.stuck?.signal??0;
     return out;
   }
 
