@@ -90,7 +90,12 @@ export function createResistanceHaptics(vibrate = vibrateDevice, timers = global
     }
     run.timer = timers.setTimeout(renew, 800);
   }
-  return {sample, reset};
+  function finishPeel() {
+    reset();
+    // A short quiet interval separates the release tap from a running motor.
+    pulse(vibrate, [0, 22, 24]);
+  }
+  return {sample, reset, finishPeel};
 }
 
 export function createToolGesture() {

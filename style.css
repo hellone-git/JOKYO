@@ -56,6 +56,13 @@ button {touch-action:manipulation}
 .play-foot input:focus-visible {outline:2px solid var(--wine);outline-offset:2px;border-radius:4px}
 .play-foot output {font-variant-numeric:tabular-nums;text-align:right;color:var(--muted)}
 .completion {pointer-events:none;position:absolute;inset:auto 1rem max(1.3rem,env(safe-area-inset-bottom));padding:1.1rem;background:#faf7efed;border:1px solid var(--line);border-radius:8px;box-shadow:0 5px 28px #33281f3a;text-align:center}
+@media (prefers-reduced-motion:no-preference) {
+  .completion[role="status"] {animation:reveal-completion .28s ease-out}
+  @keyframes reveal-completion {
+    from {opacity:0;transform:translateY(.45rem)}
+    to {opacity:1;transform:translateY(0)}
+  }
+}
 .completion button {pointer-events:auto}
 .completion p {margin:0 0 .85rem;font:600 1.22rem var(--serif)}
 .completion div {display:flex;justify-content:center;gap:.6rem}

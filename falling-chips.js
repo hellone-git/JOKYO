@@ -1,6 +1,8 @@
-// Rasterize the deformed piece once. In flight each fragment needs only one
-// bitmap draw, regardless of how many of its original triangles were torn.
-export function captureFallingChip(bounds,paint,velocity,dpr=1) {
+import {outlineFromAlpha,contourWalls,paintWalls} from './crust-volume.js';
+
+// Capture the actual deformed face and its silhouette once. During tumbling,
+// the thin face foreshortens while the physical section rotates into view.
+export function captureFallingChip(bounds,paint,velocity,dpr=1,depth=0,stageId=0) {
   const width=Math.max(1,bounds.right-bounds.left),height=Math.max(1,bounds.bottom-bounds.top);
   const scale=Math.min(2,dpr,480/Math.max(width,height));
   const surface=(w,h)=>{
@@ -27,10 +29,19 @@ export function captureFallingChip(bounds,paint,velocity,dpr=1) {
   const underside=back.getContext('2d');
   underside.drawImage(front,0,0);underside.globalCompositeOperation='source-atop';
   underside.fillStyle='rgba(89,52,42,.49)';underside.fillRect(0,0,w,h);
+  let outline=null;
+  if(depth>0){
+    const cropped=new Uint8ClampedArray(w*h*4);
+    for(let row=0;row<h;row++){
+      const k=4*((top+row)*source.width+left);
+      cropped.set(pixels.subarray(k,k+w*4),row*w*4);
+    }
+    outline=outlineFromAlpha(cropped,w,h);
+  }
   mx/=weight;my/=weight;
   const x=(left-mx)/scale,y=(top-my)/scale;
   const phase=2*Math.PI*Math.random(),direction=Math.random()<.5?-1:1;
-  return {front,back,x:bounds.left+mx/scale,y:bounds.top+my/scale,
+  return {front,back,depth,stageId,outline,x:bounds.left+mx/scale,y:bounds.top+my/scale,
     left:x,top:y,w:w/scale,h:h/scale,
     vx:Math.max(-500,Math.min(500,velocity.x)),vy:Math.max(-340,Math.min(550,velocity.y)),
     spin:Math.max(-4,Math.min(4,velocity.spin||0))+direction*(1.7+Math.random()*1.7),
@@ -47,9 +58,10 @@ export function fallingPose(chip,age) {
   const y=chip.y+chip.vy*travel+790*(age-travel);
   const angle=chip.spin*age+wind*.19,roll=chip.roll*age+wind*.24;
   const ca=Math.cos(angle),sa=Math.sin(angle),edge=Math.cos(roll),shear=Math.sin(roll)*.16;
-  const thickness=(edge<0?-1:1)*Math.max(Math.abs(edge),.055);
+  const thickness=(edge<0?-1:1)*Math.max(Math.abs(edge),chip.depth ? .001 : .055);
   const vy=(1-dragFraction)*chip.vy+790*dragFraction;
-  return {x,y,vy,a:ca,b:sa,c:ca*shear-sa*thickness,d:sa*shear+ca*thickness,back:edge<0};
+  return {x,y,vy,a:ca,b:sa,c:ca*shear-sa*thickness,d:sa*shear+ca*thickness,back:edge<0,
+    shear,edge:thickness,side:Math.sin(roll)*(chip.depth||0)};
 }
 
 export function drawFallingChips(ctx,chips,now,viewHeight) {
@@ -58,8 +70,16 @@ export function drawFallingChips(ctx,chips,now,viewHeight) {
     if(chip.first===null)chip.first=now;
     const p=fallingPose(chip,Math.max(0,(now-chip.first)/1000));
     const y0=p.y+p.b*chip.left+p.d*chip.top;
-    const top=y0+Math.min(0,p.b*chip.w)+Math.min(0,p.d*chip.h);
+    const top=y0+Math.min(0,p.b*chip.w)+Math.min(0,p.d*chip.h)+Math.min(0,p.a*p.side);
     if(top>viewHeight+1&&p.vy>=0)continue;
+    if(chip.outline && Math.abs(p.side)>.16){
+      ctx.save();ctx.transform(p.a,p.b,-p.b,p.a,p.x,p.y);
+      const walls=contourWalls(chip.outline,(u,v)=>{
+        const x=chip.left+u*chip.w,y=chip.top+v*chip.h;
+        return {x:x+p.shear*y,y:p.edge*y,dx:0,dy:p.side};
+      });
+      paintWalls(ctx,walls,chip.stageId,chip.depth);ctx.restore();
+    }
     ctx.save();ctx.transform(p.a,p.b,p.c,p.d,p.x,p.y);
     ctx.drawImage(p.back?chip.back:chip.front,chip.left,chip.top,chip.w,chip.h);ctx.restore();
     chips[count++]=chip;

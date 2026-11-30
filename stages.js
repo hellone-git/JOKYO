@@ -1,8 +1,10 @@
 // Sprite rectangles use fractions of the original photo dimensions.
+// photoSpanMm estimates the full photo width at the lesion plane using the depicted body part.
 // At zoom 1, drawerWidth is the width of the intact collection item in CSS pixels.
 export const STAGES = [
   {
     "id": 1,
+    "photoSpanMm": 185,
     "name": "脛（すね）",
     "width": 1024,
     "height": 1536,
@@ -21,6 +23,7 @@ export const STAGES = [
   },
   {
     "id": 2,
+    "photoSpanMm": 120,
     "name": "膝",
     "width": 414,
     "height": 414,
@@ -39,6 +42,7 @@ export const STAGES = [
   },
   {
     "id": 3,
+    "photoSpanMm": 155,
     "name": "前腕",
     "width": 414,
     "height": 414,
@@ -57,6 +61,7 @@ export const STAGES = [
   },
   {
     "id": 4,
+    "photoSpanMm": 95,
     "name": "手の甲",
     "width": 414,
     "height": 414,
@@ -75,6 +80,7 @@ export const STAGES = [
   },
   {
     "id": 5,
+    "photoSpanMm": 155,
     "name": "外くるぶし",
     "width": 414,
     "height": 414,
@@ -93,6 +99,7 @@ export const STAGES = [
   },
   {
     "id": 6,
+    "photoSpanMm": 105,
     "name": "肘",
     "width": 414,
     "height": 414,
@@ -111,6 +118,7 @@ export const STAGES = [
   },
   {
     "id": 7,
+    "photoSpanMm": 165,
     "name": "太もも",
     "width": 414,
     "height": 414,
@@ -129,6 +137,7 @@ export const STAGES = [
   },
   {
     "id": 8,
+    "photoSpanMm": 74,
     "name": "指の関節",
     "width": 414,
     "height": 414,
@@ -147,6 +156,7 @@ export const STAGES = [
   },
   {
     "id": 9,
+    "photoSpanMm": 210,
     "name": "ふくらはぎ",
     "width": 414,
     "height": 414,
@@ -165,6 +175,7 @@ export const STAGES = [
   },
   {
     "id": 10,
+    "photoSpanMm": 125,
     "name": "脛の外側",
     "width": 414,
     "height": 414,

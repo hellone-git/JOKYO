@@ -1,10 +1,8 @@
-// A thin, granular dried layer. Surface coordinates always refer to the original
-// photograph so a fragment keeps the same highlights and texture at every zoom.
-export function crustDepthPx(span, seed=1) {
-  const thickness=[1,.98,.85,1.09,.89,1.18,1.05,.83,.91,.77][(Math.max(1,seed)-1)%10];
-  return Math.max(.42,span*.031*(thickness||1));
-}
+import {crustDepthPx,FLAT_CAST_X,FLAT_CAST_Y,outlineFromAlpha,contourWalls,paintWalls,prepareWallPigment} from './crust-volume.js';
+export {crustDepthPx} from './crust-volume.js';
 
+// Surface granulation and springiness stay independent of the rendered wall.
+const stageGrain=[1,.98,.85,1.09,.89,1.18,1.05,.83,.91,.77];
 function surface(w,h) {
   const c=document.createElement('canvas');c.width=w;c.height=h;return c;
 }
@@ -69,7 +67,8 @@ export function prepareCrustRelief(bitmap, forPlay=false, seed=1) {
     ctx.drawImage(bitmap,0,0,w,h);
     const source=ctx.getImageData(0,0,w,h),rgba=source.data;
     const field=heightField(rgba,w,h,seed);
-    const depth=crustDepthPx(w,seed);
+    prepareWallPigment(seed,rgba,w,h,field);
+    const depth=w*.031*(stageGrain[seed-1]||1);
     const data=Array.from({length:4},()=>ctx.createImageData(w,h));
     const [bottom,core,lip,raking]=data.map(i=>i.data);
     const radius=Math.max(1,Math.round(Math.min(w,h)*.0055));
@@ -97,7 +96,7 @@ export function prepareCrustRelief(bitmap, forPlay=false, seed=1) {
       raking[k+2]=b*.99+grazing*.66+2;raking[k+3]=a;
       // Three depth slices share the original UV and partly disappear toward
       // feathered thin edges. A cut through a high ridge exposes all strata.
-      bottom[k+3]=a*smooth((height-.54)/.32);core[k+3]=a*smooth((height-.25)/.29);
+      bottom[k+3]=a*(.58+.42*smooth((height-.25)/.60));core[k+3]=a*(.78+.22*smooth((height-.16)/.46));
       lip[k+3]=a*smooth((height-.075)/.18);
       const grain=(r-g)*.14+(height-.76)*16;
       bottom[k]=19+r*.34+grain;bottom[k+1]=11+g*.29+grain*.38;bottom[k+2]=13+b*.28+grain*.4;
@@ -110,7 +109,8 @@ export function prepareCrustRelief(bitmap, forPlay=false, seed=1) {
       const x=limit(u,0,1)*(w-1),y=limit(v,0,1)*(h-1),ix=Math.floor(x),iy=Math.floor(y),tx=x-ix,ty=y-iy;
       return (at(ix,iy)*(1-tx)+at(ix+1,iy)*tx)*(1-ty)+(at(ix,iy+1)*(1-tx)+at(ix+1,iy+1)*tx)*ty;
     };
-    layers={seed,top,lower:baked[0],middle:baked[1],upper:baked[2],raking:baked[3],thicknessAt};
+    const opacityAt=(u,v)=>rgba[4*(limit(Math.round(v*(h-1)),0,h-1)*w+limit(Math.round(u*(w-1)),0,w-1))+3];
+    layers={seed,top,opacityAt,outline:outlineFromAlpha(rgba,w,h),lower:baked[0],middle:baked[1],upper:baked[2],raking:baked[3],thicknessAt};
     materialCache.set(bitmap,layers);
     if(materialCache.size>3)materialCache.delete(materialCache.keys().next().value);
   }
@@ -118,20 +118,25 @@ export function prepareCrustRelief(bitmap, forPlay=false, seed=1) {
   return layers;
 }
 
-// Depth is in the same units as the destination rectangle. The upper surface
-// stays fixed under the jaws; only the flank extends toward the lower right.
-export function drawCrustStack(ctx, bitmap, relief, rect, depth) {
-  const {x,y,w,h}=rect;
-  if(!(depth>0)){ctx.drawImage(relief?.top||bitmap,x,y,w,h);return;}
-  const dx=depth*.32,dy=depth;
-  ctx.save();
-  ctx.shadowColor='rgba(46,20,21,.38)';
-  ctx.shadowBlur=Math.max(.6,depth*.52);
-  ctx.shadowOffsetX=dx*.38;ctx.shadowOffsetY=dy*.30;
-  ctx.drawImage(relief.lower,x+dx,y+dy,w,h);ctx.restore();
-  ctx.drawImage(relief.middle,x+dx*.64,y+dy*.64,w,h);
-  ctx.drawImage(relief.upper,x+dx*.29,y+dy*.29,w,h);
-  ctx.drawImage(relief.top||bitmap,x,y,w,h);
+const crustStamps=new WeakMap();
+// Adjacent depth slices join the granular lower stratum to the upper lip. Bake
+// the volume in source coordinates once, so the tray and a bonded stage have
+// a continuous silhouette at every zoom, even for a very narrow flake.
+export function drawCrustStack(ctx,bitmap,relief,rect,depth){
+  const {x,y,w,h}=rect,top=relief?.top||bitmap;
+  if(!(depth>0&&w>0&&h>0)){ctx.drawImage(top,x,y,w,h);return;}
+  const sourceX=depth*FLAT_CAST_X*top.width/w,sourceY=depth*FLAT_CAST_Y*top.height/h;
+  let stamp=crustStamps.get(top);
+  if(!stamp||Math.abs(stamp.dx-sourceX)>.125||Math.abs(stamp.dy-sourceY)>.125){
+    const tile=surface(top.width+Math.ceil(sourceX)+1,top.height+Math.ceil(sourceY)+1),pen=tile.getContext('2d');
+    const steps=Math.max(2,Math.ceil(Math.hypot(sourceX,sourceY)/1.35));
+    for(let i=steps;i>0;i--){
+      const f=i/steps,image=f>.65?relief.lower:f>.29?relief.middle:relief.upper;
+      pen.drawImage(image,sourceX*f,sourceY*f);
+    }
+    pen.drawImage(top,0,0);stamp={tile,dx:sourceX,dy:sourceY};crustStamps.set(top,stamp);
+  }
+  ctx.drawImage(stamp.tile,x,y,stamp.tile.width*w/top.width,stamp.tile.height*h/top.height);
 }
 
 const hangingArt=new WeakMap();
@@ -157,13 +162,13 @@ function croppedPiece(sprite,fragment,displayWidth,anchor) {
   }
   if(!area)return null;
   const depth=crustDepthPx(displayWidth,fragment.stageId)*sw/Math.max(1,displayWidth);
-  const pad=Math.ceil(depth*2.2+2);
+  const pad=Math.ceil(sw*.031*(stageGrain[fragment.stageId-1]||1)*2.2+2);
   const x=Math.floor(u0*sw)-pad,y=Math.floor(v0*sh)-pad;
   const w=Math.ceil(u1*sw)-x+pad,h=Math.ceil(v1*sh)-y+pad;
   // A stiff plate still swings freely on the jaw, but bends much less under its
   // own weight. Sample the actual torn area and the material at the pivot.
   const gauge=(weightedGauge/area*.65+material.thicknessAt(anchor.u,anchor.v)*.35)
-    *crustDepthPx(sw,fragment.stageId)/(sw*.031);
+    *(stageGrain[fragment.stageId-1]||1);
   const flex=1/(1+3*gauge**3);
   const crop=layer=>{
     const out=surface(w,h),ctx=out.getContext('2d');
@@ -175,18 +180,15 @@ function croppedPiece(sprite,fragment,displayWidth,anchor) {
   const back=surface(w,h),ctx=back.getContext('2d');
   ctx.drawImage(relief.top,0,0);ctx.globalCompositeOperation='source-atop';
   ctx.fillStyle='rgba(173,111,91,.65)';ctx.fillRect(0,0,w,h);
-  const stacked=top=>{
-    const c=surface(w,h),p=c.getContext('2d');
-    p.drawImage(relief.lower,depth*.32,depth);p.drawImage(relief.middle,depth*.21,depth*.65);
-    p.drawImage(relief.upper,depth*.095,depth*.29);p.drawImage(top,0,0);return c;
-  };
+  const pixels=relief.top.getContext('2d').getImageData(0,0,w,h).data;
+  const outline=outlineFromAlpha(pixels,w,h);
   const shadow=surface(w,h),sc=shadow.getContext('2d');
   // One soft contact-independent shadow mask per hanging fragment. Baking this
   // once avoids reevaluating blur for each bent portion on every motion frame.
   sc.shadowColor='rgba(54,31,30,.85)';sc.shadowBlur=Math.max(2,depth*1.3);
   sc.shadowOffsetX=w*2;sc.drawImage(relief.lower,-w*2,0);
   return {u:x/sw,v:y/sh,w:w/sw,h:h/sh,cx:cx/area,cy:cy/area,flex,
-    front:stacked(relief.top),back:stacked(back),shadow};
+    front:relief.top,back,outline,gauge:.70+.30*bounded(weightedGauge/area,0,1.45),shadow};
 }
 
 // A single kinematic pivot at the original gripped UV. Gravity rotates the
@@ -248,17 +250,17 @@ export function drawHanging(ctx,sprite,rect,hanging,pose,now=performance.now(),t
   // For the first half second, warp the actual sagged mesh into its single-pin
   // shape. The precomputed front/underside artwork takes over once aligned.
   if(bridge&&progress<.92){drawBridge();return true;}
-  function half(upper,shadow) {
+  function half(upper,shadow,pen=ctx) {
     const proj=upper?backScale:frontScale;
     if(Math.abs(proj)<.014)return;
     const bitmap=shadow?art.shadow:proj<0?art.back:art.front;
     // Both free shoulders droop around the one supported point. Splitting the
     // plane on either side keeps that point exactly on the jaws through motion.
     for(const side of sideSag>.018?[-1,1]:[0]){
-      ctx.save();ctx.transform(1,side*sideSag,0,proj,0,0);
+      pen.save();pen.transform(1,side*sideSag,0,proj,0,0);
       const left=side>0?-.18:-extent,right=side<0?.18:extent;
-      ctx.beginPath();ctx.rect(left,upper?-extent:-.18,right-left,extent+.36);ctx.clip();
-      ctx.rotate(target);ctx.drawImage(bitmap,face.x,face.y,face.w,face.h);ctx.restore();
+      pen.beginPath();pen.rect(left,upper?-extent:-.18,right-left,extent+.36);pen.clip();
+      pen.rotate(target);pen.drawImage(bitmap,face.x,face.y,face.w,face.h);pen.restore();
     }
   }
   ctx.save();
@@ -269,7 +271,48 @@ export function drawHanging(ctx,sprite,rect,hanging,pose,now=performance.now(),t
   }
   ctx.restore();
   ctx.save();ctx.translate(pose.x,pose.y);ctx.rotate(state.angle-target);
-  half(false,false);half(true,false);ctx.restore();
+  const depth=crustDepthPx(rect.w,hanging.fragment.stageId)*art.gauge;
+  const ca=Math.cos(target),sa=Math.sin(target);
+  // Pivot translation and pendulum rotation are canvas transforms. Only a
+  // change to the fold or the zoom needs new local wall paths.
+  const density=bounded(Math.hypot(ctx.getTransform().a,ctx.getTransform().b)||1,.6,2);
+  const wallKey=[rect.w,rect.h,Math.round(density*20),Math.round(backScale*span*3),
+    Math.round(frontScale*span*3),Math.round(sideSag*span*3)].join('/');
+  if(art.wallKey!==wallKey){
+    art.wallKey=wallKey;art.stamp=null;art.reused=0;
+    let left=Infinity,top=Infinity,right=-Infinity,bottom=-Infinity;
+    art.wall=contourWalls(art.outline,(u,v)=>{
+      const x=face.x+u*face.w,y=face.y+v*face.h;
+      const lx=ca*x-sa*y,ly=sa*x+ca*y,projection=ly<0?backScale:frontScale;
+      const normalY=Math.sqrt(Math.max(0,1-projection*projection));
+      const dx=FLAT_CAST_X*projection-Math.sign(lx)*sideSag*.38,dy=FLAT_CAST_Y*projection+normalY;
+      const factor=depth/Math.max(1,Math.hypot(dx,dy)),py=ly*projection+sideSag*Math.abs(lx);
+      const fx=dx*factor,fy=dy*factor;
+      left=Math.min(left,lx,lx+fx);top=Math.min(top,py,py+fy);
+      right=Math.max(right,lx,lx+fx);bottom=Math.max(bottom,py,py+fy);
+      return {x:lx,y:py,dx:fx,dy:fy};
+    });
+    const pad=Math.max(3,Math.ceil(span/110));
+    art.bounds={x:Math.floor(left-pad),y:Math.floor(top-pad),
+      w:Math.ceil(right-left+2*pad+1),h:Math.ceil(bottom-top+2*pad+1)};
+  }else art.reused++;
+  function solid(pen){
+    paintWalls(pen,art.wall,hanging.fragment.stageId,depth);
+    half(false,false,pen);half(true,false,pen);
+  }
+  // Rasterize only an already-reused fold. A pendulum can then swing the
+  // finished textured volume with one draw. Zooming or further bending drops
+  // the stamp, and at most one bounded raster is kept per live chip.
+  const box=art.bounds;
+  if(art.reused>=2&&!art.stamp&&Number.isFinite(box.w+box.h)&&box.w>0&&box.h>0){
+    const scale=Math.min(density,1152/Math.max(box.w,box.h));
+    const tile=surface(Math.ceil(box.w*scale),Math.ceil(box.h*scale)),pen=tile.getContext('2d');
+    pen.setTransform(scale,0,0,scale,-box.x*scale,-box.y*scale);solid(pen);
+    art.stamp={tile,scale};
+  }
+  if(art.stamp){const {tile,scale}=art.stamp;ctx.drawImage(tile,box.x,box.y,tile.width/scale,tile.height/scale);}
+  else solid(ctx);
+  ctx.restore();
   if(bridge&&progress<1){
     const t=(progress-.92)/.08;
     ctx.save();ctx.globalAlpha*=1-t*t*(3-2*t);drawBridge();ctx.restore();return true;

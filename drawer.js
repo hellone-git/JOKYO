@@ -194,7 +194,7 @@ export function mountDrawer(container, { pieces = [], onUpdate, onBack }) {
     const processed = {
       bitmap, sampleWidth:sx, relief,
       bounds:{x:(left / sx - g.uc) * g.w, y:(top / sy - g.vc) * g.h, w, h},
-      depth:Math.min(crustDepthPx(g.w, Number(p.stageId)), Math.min(w, h) * 0.19)
+      depth:crustDepthPx(g.w, Number(p.stageId))
     };
     // Only rendered previews are evicted. The entire collection remains available.
     // Each source pixel also has a handful of cached lighting samples. Bound

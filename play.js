@@ -1,3 +1,4 @@
+import {FLAT_CAST_X,FLAT_CAST_Y,wallPaths,paintWalls} from './crust-volume.js';
 import {captureFallingChip,drawFallingChips} from './falling-chips.js';
 import {PeelSheet} from './physics.js';
 import {prepareCrustRelief,crustDepthPx,drawCrustStack,drawHanging} from './crust-relief.js';
@@ -204,20 +205,88 @@ function projectMaterial(sheet,material,points,rect,depth,pinch) {
     if(!len)continue;
     const nx=normals[k]/len,ny=normals[k+1]/len,nz=normals[k+2]/len;
     const pinWeight=pinch?ease(Math.hypot((nodes[i].x-pinch.u)*aspect,nodes[i].y-nodes[i].z*.42-pinch.v)/.10):1;
-    const elevation=depth*height[i]*.65*pinWeight;
+    const elevation=depth*height[i]*.23*pinWeight;
     p.x+=nx*elevation;p.y+=(ny-(nz-1)*.42)*elevation;
     // Width of the flank and direction of extrusion both follow the surface.
-    const thickness=depth*(.52+.48*height[i]);
-    p.castX=(.32-.80*nx)*thickness;
-    p.castY=(.14+.86*nz-.80*ny)*thickness;
+    const vx=FLAT_CAST_X*nz-nx,vy=FLAT_CAST_Y*nz-ny;
+    const tilt=clamp(Math.hypot(nx,ny)*1.8+Math.abs(nodes[i].z)*2,0,1);
+    const local=1+tilt*.28*(clamp(height[i],0,1.45)-1);
+    const thickness=depth*local/Math.max(1,Math.hypot(vx,vy));
+    p.castX=vx*thickness;p.castY=vy*thickness;
   }
+}
+
+const boundContours=new WeakMap();
+function bindContour(sheet,outline){
+  let cached=boundContours.get(sheet);
+  if(cached&&cached.count===sheet.nodes.length)return cached.faces;
+  const triangles=sheet.triangles,nodes=sheet.nodes,first=triangles[0].i.map(i=>nodes[i]);
+  const width=sheet.width||Math.round(1/(Math.max(...first.map(n=>n.u))-Math.min(...first.map(n=>n.u))));
+  const height=sheet.height||Math.round(1/(Math.max(...first.map(n=>n.v))-Math.min(...first.map(n=>n.v))));
+  const cells=new Map(),faces=triangles.map(()=>[]);
+  const key=(x,y)=>y*width+x;
+  for(let i=0;i<triangles.length;i++){
+    const t=triangles[i],a=nodes[t.i[0]],b=nodes[t.i[1]],c=nodes[t.i[2]];
+    const cell=key(Math.floor((a.u+b.u+c.u)*width/3),Math.floor((a.v+b.v+c.v)*height/3));
+    if(!cells.has(cell))cells.set(cell,[]);
+    cells.get(cell).push(i);
+  }
+  function weights(i,u,v){
+    const t=triangles[i],a=nodes[t.i[0]],b=nodes[t.i[1]],c=nodes[t.i[2]];
+    const bx=b.u-a.u,by=b.v-a.v,cx=c.u-a.u,cy=c.v-a.v,den=bx*cy-by*cx;
+    const q=((u-a.u)*cy-(v-a.v)*cx)/den,r=(bx*(v-a.v)-by*(u-a.u))/den;
+    return [1-q-r,q,r];
+  }
+  for(let k=0;k<outline.length;k+=4){
+    const u=(outline[k]+outline[k+2])*.5,v=(outline[k+1]+outline[k+3])*.5;
+    const x=Math.floor(u*width),y=Math.floor(v*height);let id=-1,best=sheet.partialGeometry?-.025:-.85;
+    for(let row=Math.max(0,y-1);row<=Math.min(height-1,y+1);row++)for(let col=Math.max(0,x-1);col<=Math.min(width-1,x+1);col++){
+      const candidates=cells.get(key(col,row));if(!candidates)continue;
+      for(const i of candidates){
+        const score=Math.min(...weights(i,u,v));if(score>best){best=score;id=i;}
+      }
+    }
+    if(id>=0)faces[id].push(weights(id,outline[k],outline[k+1]),weights(id,outline[k+2],outline[k+3]));
+  }
+  boundContours.set(sheet,{count:nodes.length,faces});return faces;
+}
+
+function drawMeshWalls(ctx,sheet,material,points,dx,dy,depth){
+  if(!material?.outline)return;
+  const walls=wallPaths(),outline=bindContour(sheet,material.outline),nodes=sheet.nodes;
+  for(let i=0;i<sheet.triangles.length;i++){
+    const t=sheet.triangles[i];if(!t.active)continue;
+    const sides=outline[i];
+    const sample=weights=>{
+      let x=0,y=0,fx=0,fy=0;
+      for(let j=0;j<3;j++){
+        const p=points[t.i[j]],a=weights[j];
+        x+=a*p.x;y+=a*p.y;fx+=a*(p.castX??dx);fy+=a*(p.castY??dy);
+      }
+      return {x,y,dx:fx,dy:fy};
+    };
+    for(let j=0;j<sides.length;j+=2)walls.add(sample(sides[j]),sample(sides[j+1]));
+    for(let j=0;j<3;j++){
+      const e=sheet.edges[t.edges[j]];
+      if(e.g<0?!sheet.partialGeometry:!e.broken&&sheet.triangles[e.f].active&&sheet.triangles[e.g].active)continue;
+      const next=(j+1)%3,a=nodes[t.i[j]],b=nodes[t.i[next]],steps=4;
+      for(let k=0;k<steps;k++){
+        const f=(k+.5)/steps;
+        if(material.opacityAt(mix(a.u,b.u,f),mix(a.v,b.v,f))<96)continue;
+        const start=[0,0,0],end=[0,0,0];start[j]=1-k/steps;start[next]=k/steps;
+        end[j]=1-(k+1)/steps;end[next]=(k+1)/steps;
+        walls.add(sample(start),sample(end));
+      }
+    }
+  }
+  paintWalls(ctx,walls,sheet.seed,depth);
 }
 
 function renderSheet(ctx, sheet, tones, rect, pose) {
   if(!sheet || !tones || sheet.done)return;
   const nodes=sheet.nodes;if(!nodes.length)return;
   const depth=crustDepthPx(rect.w,sheet.seed);
-  const {x,y,w,h}=rect, dx=depth*.32;
+  const {x,y,w,h}=rect,dx=depth*FLAT_CAST_X,dy=depth*FLAT_CAST_Y;
   const relief={top:tones[5],lower:tones[7],middle:tones[8],upper:tones[9]};
   const pinch=sheet.contact;
   const squeeze=pinch&&pose?clamp((pose.grip-1.1)/.55,0,1):0;
@@ -233,7 +302,7 @@ function renderSheet(ctx, sheet, tones, rect, pose) {
   });
   if(sheet.partialGeometry||nodes.some(n=>Math.abs(n.z)>.0005))
     projectMaterial(sheet,tones.relief,points,rect,depth,pinch);
-  const fixed=new Path2D(), closeShadow=new Path2D(), raisedShadow=new Path2D(), moving=[], rims=[];
+  const fixed=new Path2D(), closeShadow=new Path2D(), raisedShadow=new Path2D(), moving=[];
   let active=0,still=0;
   for(const tri of sheet.triangles) {
     if(!tri.active)continue;
@@ -247,14 +316,8 @@ function renderSheet(ctx, sheet, tones, rect, pose) {
     const normal=(b.u-a.u)*(c.v-a.v)-(c.u-a.u)*(b.v-a.v);
     const tone=faceTone(ns,ps,w/h,normal,ps.some(pt=>pt.pressed)?squeeze:0);
     const face={ns,ps,lift,tone,outer};moving.push(face);
-    // Only open perimeter and actual torn connections have exposed sidewalls.
-    // Interior triangles keep their shared surface and have no false bevel lines.
-    if(tri.edges.some(id=>{
-      const e=sheet.edges[id];
-      return e.g<0||e.broken||!sheet.triangles[e.f].active||!sheet.triangles[e.g].active;
-    }))rims.push(face);
     if(lift>.003&&!sheet.airborne){
-      const shadow=ps.map((pt,i)=>({x:pt.x+dx+ns[i].z*w*.22,y:pt.y+depth+ns[i].z*h*.59}));
+      const shadow=ps.map((pt,i)=>({x:pt.x+dx+ns[i].z*w*.22,y:pt.y+dy+ns[i].z*h*.59}));
       trianglePath(lift>.045?raisedShadow:closeShadow,...shadow);
     }
   }
@@ -264,27 +327,10 @@ function renderSheet(ctx, sheet, tones, rect, pose) {
     renderSeams(ctx,sheet,points,rect);return;
   }
 
-  // Compose bonded and lifted sides into the same thickness stack. Translating
-  // the texture AND its clip preserves both the original alpha outline and the
-  // exact boundaries of the remaining UV triangles, including newly cut holes.
-  function stratum(image, fraction, alpha=1) {
-    ctx.save();ctx.globalAlpha*=alpha;
-    if(still){
-      ctx.save();ctx.translate(dx*fraction,depth*fraction);ctx.clip(fixed);ctx.drawImage(image,x,y,w,h);ctx.restore();
-    }
-    for(const {ns,ps,outer} of rims){
-      const flank=ps.map(p=>({x:p.x+(p.castX??dx)*fraction,y:p.y+(p.castY??depth)*fraction}));
-      texturedTriangle(ctx,image,ns,flank,outer);
-    }
-    ctx.restore();
-  }
   ctx.save();ctx.fillStyle='rgba(64,32,32,.19)';
   ctx.shadowColor='rgba(61,35,32,.29)';ctx.shadowBlur=clamp(w*.030,1.1,11);
   ctx.fill(raisedShadow);ctx.shadowBlur=clamp(w*.011,.7,4);ctx.fill(closeShadow);ctx.restore();
-  stratum(tones[7],1.32,.24);
-  stratum(tones[7],1);
-  stratum(tones[8],.65);
-  stratum(tones[9],.29);
+  drawMeshWalls(ctx,sheet,tones.relief,points,dx,dy,depth);
   if(still){ctx.save();ctx.clip(fixed);ctx.drawImage(tones[5],x,y,w,h);ctx.restore();}
 
   // The elevated material can cast a shadow across still-bonded material too.
@@ -342,7 +388,7 @@ function tornMesh(sheet,fragment,drape) {
   return {mesh,byVertex,uvKey};
 }
 
-export function captureDrape(sheet, fragment, drape, grip, rect) {
+export function captureDrape(sheet, fragment, drape, grip, rect, releasePull=null) {
   const geometry=tornMesh(sheet,fragment,drape);
   if(!geometry)return null;
   const {mesh,byVertex,uvKey}=geometry,{nodes}=mesh;
@@ -353,18 +399,29 @@ export function captureDrape(sheet, fragment, drape, grip, rect) {
   const mean=key=>gripNodes.reduce((sum,n,i)=>sum+n[key]*grip.weights[i],0);
   const origin={x:mean('startX'),y:mean('startY'),vx:mean('vx'),vy:mean('vy')};
   const anchor={u:grip.baseU,v:grip.baseV};
-  let dot=0,cross=0,torque=0,radiusSquared=0;
+  let dot=0,cross=0,torque=0,radiusSquared=0,armX=0,armY=0;
   for(const n of nodes){
     const ox=(n.u-anchor.u)*rect.w,oy=(n.v-anchor.v)*rect.h;
     const px=(n.startX-origin.x)*rect.w,py=(n.startY-origin.y)*rect.h;
+    armX+=px;armY+=py;
     dot+=ox*px+oy*py;cross+=ox*py-oy*px;
     torque+=px*(n.vy-origin.vy)*rect.h-py*(n.vx-origin.vx)*rect.w;
     radiusSquared+=px*px+py*py;
   }
   const radius=nodes.reduce((m,n)=>Math.max(m,Math.hypot((n.startX-origin.x)*rect.w,
     (n.startY-origin.y)*rect.h)),0);
+  // As the last bond gives, the free mass turns briefly opposite the pull.
+  // A pull through the middle supplies little torque.
+  let recoil=0;
+  if(releasePull&&!globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches){
+    const lever=Math.max(Math.hypot(armX,armY),radius*nodes.length*.12);
+    const length=Math.hypot(releasePull.x,releasePull.y);
+    if(lever*length>0)recoil=Math.min(.115,6/Math.max(1,radius))*(armY*releasePull.x-armX*releasePull.y)/(lever*length);
+  }
   function sample(rect,pose,progress,age,mapFree) {
-    const blend=ease(progress/.92);
+    const blend=ease(progress/.92),t=clamp(age/.22,0,1);
+    const turn=recoil*Math.sin(t*2*Math.PI)*(1-t)**2;
+    const cos=Math.cos(turn),sin=Math.sin(turn),xy=-sin*rect.h/rect.w,yx=sin*rect.w/rect.h;
     // The velocity relative to the jaw survives release and dissipates.
     // Translation of the jaw itself is supplied live by the pointer.
     const carry=age*Math.exp(-age*10)*(1-blend);
@@ -373,8 +430,8 @@ export function captureDrape(sheet, fragment, drape, grip, rect) {
       const sx=n.startX-origin.x,sy=n.startY-origin.y;
       const x=mix(sx,free.x/rect.w,blend)+clamp((n.vx-origin.vx)*carry,-.09,.09);
       const y=mix(sy,free.y/rect.h,blend)+clamp((n.vy-origin.vy)*carry,-.09,.09);
-      n.x=anchor.u+x;n.z=mix(n.startZ,free.z,blend);
-      n.y=anchor.v+y+.42*n.z;
+      n.x=anchor.u+x*cos+y*xy;n.z=mix(n.startZ,free.z,blend);
+      n.y=anchor.v+x*yx+y*cos+.42*n.z;
     }
     // Keep the exact barycentric point held between the jaws even while the
     // rest of its triangle changes shape during the release into free swing.
@@ -545,10 +602,10 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
     // a shared edge, or the deformed footprint overlaps a neighboring chip.
     return fragment.triangles.some(t=>t.every(([u,v],i)=>u===p[i].u && v===p[i].v));
   }
-  function addFall(bounds,paint,velocity){
+  function addFall(bounds,paint,velocity,depth){
     if(document.hidden)return;
     try{
-      const chip=captureFallingChip(bounds,paint,velocity,dpr);
+      const chip=captureFallingChip(bounds,paint,velocity,dpr,depth,stage.id);
       if(chip)falling.push(chip);
     }catch(error){
       // Collection still commits if the browser cannot allocate a texture.
@@ -567,7 +624,7 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
       vx+=n.vx*rect.w;vy+=n.vy*rect.h;
     }
     addFall({left:left-pad,top:top-pad,right:right+pad,bottom:bottom+pad},
-      c=>renderSheet(c,mesh,tones,rect,pose),{x:vx/mesh.nodes.length,y:vy/mesh.nodes.length});
+      c=>renderSheet(c,mesh,tones,rect,pose),{x:vx/mesh.nodes.length,y:vy/mesh.nodes.length},crustDepthPx(rect.w,mesh.seed));
   }
   function dropHeld(){
     const held=hanging,shown=held.shown,rect=patchRect(),now=performance.now();
@@ -577,10 +634,11 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
     const vx=moved&&dt>.001?(pose.x-shown.pose.x)/dt:shown.vx;
     const vy=moved&&dt>.001?(pose.y-shown.pose.y)/dt:shown.vy;
     const span=Math.hypot((b.u1-b.u0)*rect.w,(b.v1-b.v0)*rect.h);
-    const radius=Math.max(span*1.8,held.transfer?.radius||0)+16;
+    const depth=crustDepthPx(rect.w,stage.id);
+    const radius=Math.max(span*1.8,held.transfer?.radius||0)+depth+16;
     const bounds={left:pose.x-radius,top:pose.y-radius,right:pose.x+radius,bottom:pose.y+radius};
     addFall(bounds,c=>drawHanging(c,sprite,rect,{...held,airborne:true},pose,now,tones),
-      {x:vx,y:vy,spin:held.swing?.velocity});
+      {x:vx,y:vy,spin:held.swing?.velocity},depth);
   }
   function commit(fragments=[]) {
     if(!sheet||demo)return;
@@ -615,7 +673,7 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
     holding=sheet.grab(uv.u,uv.v,.35/Math.max(r.w,r.h));
     return holding;
   }
-  function act(p,liveTouch=false) {
+  function act(p,liveTouch=false,feelRelease=liveTouch) {
     const previous=pose;
     pose=p;
     if(hanging) {
@@ -635,12 +693,14 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
     // Keep the raw target for the next event. The physical contact supplies a
     // temporary drawing position only while a hard bond actively resists it.
     caught=!!sheet.held&&result.resistance>0;
-    if(liveTouch)resistanceHaptics.sample(caught);
+    const finalDetach=!demo&&!completeCalled&&sheet.done&&result.fragments.length>0;
+    if(finalDetach&&feelRelease&&!document.hidden)resistanceHaptics.finishPeel();
+    else if(liveTouch)resistanceHaptics.sample(caught);
     const released=[];
     for(const f of result.fragments){
       const fragment=drawerFragment(f);
       if(grasp&&!hanging&&graspInFragment(f,grasp)){
-        const transfer=captureDrape(sheet,fragment,f.drape,grasp,r);
+        const transfer=captureDrape(sheet,fragment,f.drape,grasp,r,finalDetach?{x:dx,y:dy}:null);
         hanging={fragment,anchor:{u:grasp.baseU,v:grasp.baseV},transfer,
           shown:{rect:r,pose,now:performance.now(),vx:0,vy:0},
           startAngle:transfer?.startAngle??startAngle,startVelocity:transfer?.startVelocity||0};
@@ -661,13 +721,13 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
     const rect=canvas.getBoundingClientRect();
     return {x:e.clientX-rect.left,y:e.clientY-rect.top,pointerType:e.pointerType};
   }
-  function touchPose(live=true){
+  function touchPose(live=true,feelRelease=live){
     if(!pair)return;
     const a=points.get(pair[0]),b=points.get(pair[1]);
     const next=gesture.pose(a,b,{width:viewW,height:viewH});
-    const liveTouch=live&&a.pointerType==='touch'&&b.pointerType==='touch';
-    if(liveTouch)closureHaptics.sample(next.spacing);
-    act(next,liveTouch);
+    const touch=a.pointerType==='touch'&&b.pointerType==='touch';
+    if(live&&touch)closureHaptics.sample(next.spacing);
+    act(next,live&&touch,feelRelease&&touch);
   }
   function mousePose(p){return {...p,rotation:TOOL_ANGLE,
                                   spacing:mouseSpacing,grip:gripForSpacing(mouseSpacing)};}
@@ -723,7 +783,7 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
       else if(points.size===1)panBy(p.x-previous.x,p.y-previous.y);
     }
     if(wasActive){
-      if(pendingTouch){pendingTouch=false;touchPose(false);}
+      if(pendingTouch){pendingTouch=false;touchPose(false,normal);}
       pair=null;release(true,normal);parkTool();gesture.reset();
     }
     points.delete(e.pointerId);

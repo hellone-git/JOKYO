@@ -371,7 +371,11 @@ export class PeelSheet {
     // After most of the sheet is free, a narrow last strip carries its load.
     const finish=1-ease(h.attachedCount/(.24*h.faces.length));
     const lastAnchorWork=.045*h.frontWork/Math.max(1,h.attachedCount);
-    return 1+finish*(2.6+lastAnchorWork);
+    const resistance=1+finish*(2.6+lastAnchorWork);
+    if(h.attachedCount!==1)return resistance;
+    // A final tether takes a deliberate, finite amount of pull work. A tiny
+    // remnant has a much narrower force-transmitting front than a whole flap.
+    return clamp(resistance,.061*h.frontWork,.092*h.frontWork);
   }
 
   _peelBonds(h,energy,dx,dy,stretch) {
@@ -665,6 +669,29 @@ export class PeelSheet {
     return changed;
   }
 
+  _lastSupport(faces,attachedCount) {
+    if(!attachedCount || faces.length<attachedCount)return -1;
+    let count=0,last=-1,strongest=0;
+    for(const f of faces){
+      const t=this.triangles[f];
+      if(t.bond<=0)continue;
+      count++;
+      const resistance=t.bond*t.adhesion;
+      if(resistance>strongest){strongest=resistance;last=f;}
+    }
+    return count===attachedCount?last:-1;
+  }
+
+  _yieldSkin(h,faces) {
+    // A geometrically overloaded patch can peel up to its final support.
+    // That last skin bond fails through the persisted work in _peelBonds.
+    const last=this._lastSupport(faces,h.attachedCount);
+    for(const f of faces)if(f!==last)this.triangles[f].bond=0;
+    const freed=faces.length-(last>=0?1:0);
+    h.attachedCount-=freed;
+    return freed;
+  }
+
   _followGrip(h,u,v,grip,step){
     const jaw=this.triangles[h.face].i;
     let x=0,y=0,z=0;
@@ -762,11 +789,7 @@ export class PeelSheet {
     // A single deflected skin anchor is reversible. Only sustained traction
     // outside the reachable front is enough to fracture a held material patch.
     const fracture=overload&&travel>minimumPull&&h.overloadWork>.063+.05*gauge;
-    if(!failedGrip&&!fracture){
-      for(const f of yielding)this.triangles[f].bond=0;
-      h.attachedCount-=yielding.length;
-      return yielding.length;
-    }
+    if(!failedGrip&&!fracture)return this._yieldSkin(h,yielding);
 
     let freed=0;
     if(grip>=.94){
@@ -784,6 +807,18 @@ export class PeelSheet {
         const fringe=.88+.24*noise(next,this.seed+977);
         if(Math.hypot(a*.88,c*1.12)>radius*fringe*(t.bond>0?.79:1.28))continue;
         inside.add(next);patch.push(next);
+      }
+      const last=this._lastSupport(patch,h.attachedCount);
+      if(last===h.face)return this._yieldSkin(h,yielding);
+      if(last>=0){
+        // A material crack can separate the gripped flap from the last
+        // anchored face. Keep only the still-connected side of that crack.
+        const allowed=new Set(patch);allowed.delete(last);
+        inside.clear();inside.add(h.face);patch.length=1;
+        for(let at=0;at<patch.length;at++)for(const id of this.triangles[patch[at]].edges){
+          const e=this.edges[id],next=e.f===patch[at]?e.g:e.f;
+          if(!e.broken && allowed.has(next) && !inside.has(next)){inside.add(next);patch.push(next);}
+        }
       }
       for(const f of patch){
         const t=this.triangles[f];if(t.bond>0){t.bond=0;freed++;}
