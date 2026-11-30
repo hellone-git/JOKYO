@@ -29,6 +29,7 @@ export class PeelSheet {
     const byteMask=mask.some(a=>a>1);
     this.mask=Uint8Array.from(mask, value=>value>(byteMask?64:.25)?1:0);
     this.nodes=[]; this.triangles=[]; this.edges=[];
+    this.fractured=false;
     this.held=null; this._mobile=[]; this._awake=false; this._quiet=0;
     this._buildMesh();
     this._material(thicknessAt,gauges);
@@ -378,6 +379,15 @@ export class PeelSheet {
     return clamp(resistance,.061*h.frontWork,.092*h.frontWork);
   }
 
+  _tautSupport(h,face,dx,dy) {
+    if(h.loadedSupport!==face || h.attachedCount!==1)return false;
+    const threshold=.5/Math.max(this.width,this.height);
+    return this.triangles[face].i.some(i=>{
+      const n=this.nodes[i];
+      return (n.x-n.u)*dx+(projectedY(n)-n.v)*dy>threshold;
+    });
+  }
+
   _peelBonds(h,energy,dx,dy,stretch) {
     if(energy<=0)return 0;
     if(!Number.isFinite(h.sortedX) || h.sortedX*dx+h.sortedY*dy<.98)this._sortPeel(h,dx,dy);
@@ -388,9 +398,11 @@ export class PeelSheet {
     let freed=0;
     while(energy>1e-8 && h.orderAt<h.order.length){
       const candidate=h.order[h.orderAt];
-      if(candidate.reach>reach)break;
       const face=this.triangles[candidate.f];
       if(face.bond<=0){h.orderAt++;continue;}
+      // A lifted, continuous sheet can transmit work back to its last loaded
+      // tether even when the jaws are far away across the folded material.
+      if(candidate.reach>reach && !this._tautSupport(h,candidate.f,dx,dy))break;
       const resistance=this._anchorResistance(h);
       const plate=face.plate?this._loadedPlate(candidate.f,h,reach):null;
       if(plate){
@@ -432,7 +444,7 @@ export class PeelSheet {
       while(h.orderAt<h.order.length && this.triangles[h.order[h.orderAt].f].bond<=0)h.orderAt++;
       const lead=h.order[h.orderAt];
       const reach=Math.min(.05,.68/Math.min(this.width,this.height))+stretch*.53;
-      if(!lead || lead.reach>reach)return released;
+      if(!lead || (lead.reach>reach && !this._tautSupport(h,lead.f,dx,dy)))return released;
       const face=this.triangles[lead.f];
       if(face.hardness<.74 || face.bond<.24)return released;
       const faces=this._loadedPlate(lead.f,h,reach)??[lead.f];
@@ -463,56 +475,79 @@ export class PeelSheet {
     return {held:false,freed,left:1-used};
   }
 
-  _tear(h,dx,dy,shear,pressure,travel) {
-    const load=Math.max(shear*1.3,pressure*1.65);
-    if(load<=.055 || travel<=0)return false;
-    const cell=1/Math.min(this.width,this.height);
-    const radius=Math.max(2.6*cell,.115);
-    // Pressure concentrates on the small grip patch; off-axis shear concentrates
-    // on the tensile side of the moving contact front.
-    const cx=h.baseU+(shear>pressure?dx*radius*.53:0);
-    const cy=h.baseV+(shear>pressure?dy*radius*.53:0);
-    const distance=t=>{
-      const u=t.u-cx,v=t.v-cy;
-      const along=(u*dx+v*dy)/(radius*(1+.20*shear));
-      const across=(u*dy-v*dx)/(radius*.78);
-      const contour=(1+.11*Math.sin(5*Math.atan2(across,along)+this.seed))*(this.gauges ? .90+.19*t.hardness : 1);
-      return Math.hypot(along,across)/contour;
-    };
-    const crackTips=[];
-    const stroke=this._fractureStep=(this._fractureStep||0)+1;
-    let changed=false;
-    for(const id of h.edges){
-      const e=this.edges[id];
-      if(e.g<0 || e.broken || !this.triangles[e.f].active || !this.triangles[e.g].active)continue;
-      const f=this.triangles[e.f],g=this.triangles[e.g];
-      if(Math.abs(f.u-cx)>radius*1.8 || Math.abs(f.v-cy)>radius*1.8) continue;
-      const df=distance(f), dg=distance(g);
-      // A force difference across a material bond supplies its fracture work.
-      // The gripped patch moves nearly together; bonds across its perimeter
-      // experience much greater differential displacement than interior ones.
-      const insideF=df<=1,insideG=dg<=1;
-      const traction=insideF===insideG ? 0 : 1;
-      if(!traction)continue;
-      const n=this.nodes[e.a],m=this.nodes[e.b];
-      const actual=Math.hypot(n.x-m.x,n.y-m.y,n.z-m.z);
-      const strain=clamp(actual/e.length-1,0,.65);
-      e.stressedAt=stroke;
-      e.damage+=travel*load*traction*(10+3*strain)/(e.strength*this.toughness);
-      if(e.damage>=1){e.damage=1; e.broken=true;changed=true;if(this.gauges)crackTips.push(e);}
+  _overloaded(h,dx,dy,grip,step) {
+    // Handle speed changes and pointer sampling in units of traveled material.
+    // A smooth arc changes the following direction with it. Only a sharp turn
+    // against an established, tensioned peel can arm a transverse failure.
+    if(this.fractured || h.faces.length<8)return false;
+    const oldX=h.headingX??dx,oldY=h.headingY??dy;
+    const follow=1-Math.exp(-step/.055);
+    const x=oldX+(dx-oldX)*follow,y=oldY+(dy-oldY)*follow;
+    h.headingX=x;h.headingY=y;
+    if(grip<1.50 || !h.attachedCount){h.crossLoad=null;return false;}
+    let load=h.crossLoad;
+    if(load && load.x*dx+load.y*dy<.55){h.crossLoad=null;load=null;}
+    if(!load && oldX*dx+oldY*dy<-.32 && Math.hypot(oldX,oldY)>.70 && h.totalTravel-step>.105 &&
+        h.attachedCount<h.faces.length){
+      load=h.crossLoad={x:dx,y:dy,work:0};
     }
-    // A just-opened crack releases a little stored strain into its loaded
-    // neighbors. Bound this to a single edge ring per pull sample.
-    for(const tip of crackTips){
-      for(const node of [this.nodes[tip.a],this.nodes[tip.b]])for(const id of node.links){
-        const next=this.edges[id];
-        if(next.broken || next.stressedAt!==stroke || next.damage<.74)continue;
-        next.stressedAt=0;
-        next.damage=Math.min(1,next.damage+.105*tip.materialStiffness/next.strength);
-        if(next.damage===1)next.broken=true;
+    if(!load)return false;
+    if(load.sample!==h.sample){load.sample=h.sample;load.spent=0;}
+    // One coarse input event is not evidence of sustained transverse load,
+    // regardless of the number of solver substeps used to draw that event.
+    const work=Math.min(step*(load.x*dx+load.y*dy)*clamp((grip-1.35)/.32,0,1),.06-load.spent);
+    load.spent+=work;load.work+=work;
+    return load.work>.096+.044*this.toughness+.016*(this.triangles[h.face].hardness??.5);
+  }
+
+  _continuousSeam(edges) {
+    if(!edges.length)return false;
+    const neighbors=new Map();
+    for(const edge of edges){
+      for(const [a,b] of [[edge.rootA,edge.rootB],[edge.rootB,edge.rootA]]){
+        if(!neighbors.has(a))neighbors.set(a,[]);
+        neighbors.get(a).push(b);
       }
     }
-    return changed;
+    const tips=[];
+    for(const [n,links] of neighbors){
+      if(links.length===1)tips.push(n);
+      else if(links.length!==2)return false;
+    }
+    if(tips.length!==2)return false;
+    let at=tips[0],previous=-1,count=0;
+    while(at!==undefined){
+      const next=neighbors.get(at).find(n=>n!==previous);
+      previous=at;at=next;count++;
+    }
+    return count===neighbors.size;
+  }
+
+  _fracture(h) {
+    // Grow two connected domains from the jaws and a real surviving skin
+    // support. Geodesic distances preserve both sides of concave silhouettes.
+    // Their boundary must be a single open line; holes or forked lines cannot
+    // silently turn into extra flakes.
+    const supported=h.faces.filter(f=>this.triangles[f].bond>0&&f!==h.face);
+    supported.sort((a,b)=>h.dist[b]-h.dist[a]);
+    const minimum=Math.max(2,Math.ceil(h.faces.length*.12));
+    for(const index of [0,Math.floor(supported.length*.22),Math.floor(supported.length*.45)]){
+      const anchor=supported[index];if(anchor===undefined)break;
+      const other=this._component(anchor,true).dist;
+      for(const bias of [.22,.42,0,-.15]){
+        const offset=bias*h.dist[anchor];
+        const held=h.faces.filter(f=>h.dist[f]+offset<other[f]);
+        if(held.length<minimum||h.faces.length-held.length<minimum)continue;
+        const inside=new Set(held);
+        const seam=h.edges.map(id=>this.edges[id]).filter(e=>e.g>=0&&!e.broken&&
+          this.triangles[e.f].active&&this.triangles[e.g].active&&inside.has(e.f)!==inside.has(e.g));
+        if(!this._continuousSeam(seam))continue;
+        for(const e of seam){e.broken=true;e.damage=1;}
+        this.fractured=true;
+        return this._collect(held);
+      }
+    }
+    return null;
   }
 
   _collect(faces) {
@@ -538,24 +573,6 @@ export class PeelSheet {
     });
     this.remaining-=faces.length;
     return {triangles,drape,bounds:{u0,v0,u1,v1},uvArea:faces.length/(2*this.width*this.height)};
-  }
-
-  _separate(oldFaces,topologyChanged) {
-    const groups=[];
-    if(topologyChanged){
-      const seen=new Set();
-      for(const f of oldFaces){
-        if(seen.has(f) || !this.triangles[f].active)continue;
-        const group=this._component(f);
-        for(const n of group)seen.add(n);
-        groups.push(group);
-      }
-    } else groups.push(oldFaces);
-    const fragments=[];
-    for(const group of groups){
-      if(group.every(f=>this.triangles[f].bond===0))fragments.push(this._collect(group));
-    }
-    return fragments;
   }
 
   // Each side of an active triangle bounds the new vertex position to a sphere
@@ -642,33 +659,6 @@ export class PeelSheet {
     this._awake=this._mobile.length>0; this._quiet=0;
   }
 
-  _openFlap(h,ux,uy,radius){
-    // Open a trailing slit while retaining a leading ligament. The gripped
-    // tongue can then fold over itself instead of pulling the whole skin bed.
-    const patch=[h.face],inside=new Set(patch);
-    for(let j=0;j<patch.length;j++)for(const id of this.triangles[patch[j]].edges){
-      const e=this.edges[id],f=e.f===patch[j]?e.g:e.f;
-      if(f<0||e.broken||inside.has(f)||!this.triangles[f].active)continue;
-      const t=this.triangles[f],u=t.u-h.baseU,v=t.v-h.baseV;
-      const along=u*ux+v*uy,across=u*uy-v*ux;
-      if(Math.hypot(along*.90,across*1.24)>radius*(.94+.12*noise(f,this.seed+807)))continue;
-      inside.add(f);patch.push(f);
-    }
-    const boundary=[];let forward=-Infinity;
-    for(const f of patch)for(const id of this.triangles[f].edges){
-      const e=this.edges[id],next=e.f===f?e.g:e.f;
-      if(next<0||e.broken||inside.has(next)||!this.triangles[next].active)continue;
-      const a=this.nodes[e.a],b=this.nodes[e.b];
-      const reach=((a.u+b.u)*.5-h.baseU)*ux+((a.v+b.v)*.5-h.baseV)*uy;
-      forward=Math.max(forward,reach);boundary.push({e,reach});
-    }
-    let changed=false;
-    for(const {e,reach} of boundary)if(reach<forward-radius*.20){
-      e.damage=1;e.broken=true;changed=true;
-    }
-    return changed;
-  }
-
   _lastSupport(faces,attachedCount) {
     if(!attachedCount || faces.length<attachedCount)return -1;
     let count=0,last=-1,strongest=0;
@@ -686,6 +676,7 @@ export class PeelSheet {
     // A geometrically overloaded patch can peel up to its final support.
     // That last skin bond fails through the persisted work in _peelBonds.
     const last=this._lastSupport(faces,h.attachedCount);
+    h.loadedSupport=last;
     for(const f of faces)if(f!==last)this.triangles[f].bond=0;
     const freed=faces.length-(last>=0?1:0);
     h.attachedCount-=freed;
@@ -767,72 +758,26 @@ export class PeelSheet {
       // A fold rolled inward from an edge distributes force along its hinge.
       // A central pull is loaded only around the contact and existing front.
       const distance=inward?Math.abs(along):Math.hypot(along,across);
-      if(distance>reach)overload=true;
-      else yielding.push(f);
+      if(distance>reach){
+        overload=true;
+        // An uncut sheet transmits tension towards its trailing rim. Once
+        // this distant skin bond actually exceeds its elastic range it peels
+        // with the continuous flap instead of sliding over the photograph.
+        const limit=cell*(1.48+.38*(t.hardness??.5));
+        if(t.i.some(i=>{
+          const n=this.nodes[i];
+          return (n.x-n.u)**2+(n.y-n.v)**2+n.z*n.z>limit*limit;
+        }))yielding.push(f);
+      }else yielding.push(f);
     }
-    const hardness=this.triangles[h.face].hardness??.5;
-    if(overload&&!h.reliefMade&&grip>=.86&&travel>.030+.026*hardness){
-      h.reliefMade=true;
-      if(this._openFlap(h,px,py,Math.max(2.20*cell,.145+.035*hardness))){
-        for(const i of h.nodes){
-          const n=this.nodes[i];n.x=n.beforeX;n.y=n.beforeY;n.z=n.beforeZ;
-        }
-        this._splitFans(h.nodes);this._refreshDomain();this._syncAnchors();
-        h.reliefChanged=true;
-        return this._followGrip(h,u,v,grip,step);
+    if(grip<.86&&(overload||yielding.length>0)){
+      h.lost=true;
+      for(const i of h.nodes){
+        const n=this.nodes[i];n.x=n.beforeX;n.y=n.beforeY;n.z=n.beforeZ;
       }
+      return 0;
     }
-    h.overloadWork=Math.max(0,(h.overloadWork||0)+(overload?step:-step*1.6));
-    const gauge=this.triangles[h.face].hardness??.5;
-    const minimumPull=.14+.065*gauge;
-    const failedGrip=grip<.86&&(overload||yielding.length>0);
-    // A single deflected skin anchor is reversible. Only sustained traction
-    // outside the reachable front is enough to fracture a held material patch.
-    const fracture=overload&&travel>minimumPull&&h.overloadWork>.063+.05*gauge;
-    if(!failedGrip&&!fracture)return this._yieldSkin(h,yielding);
-
-    let freed=0;
-    if(grip>=.94){
-      // Pulling farther would have to move still-anchored *remote* skin.
-      // Local tensile fracture lets the raised patch leave with the jaws.
-      const hardness=this.triangles[h.face].hardness??.5;
-      const looseArea=(h.faces.length-h.attachedCount)/(2*this.width*this.height);
-      const radius=Math.max(1.9*cell,Math.min(.42,.105+Math.sqrt(looseArea/Math.PI)*.68+travel*.26))*(.91+.23*hardness);
-      const patch=[h.face],inside=new Set(patch);
-      for(let at=0;at<patch.length;at++)for(const id of this.triangles[patch[at]].edges){
-        const e=this.edges[id],next=e.f===patch[at]?e.g:e.f;
-        if(next<0||e.broken||inside.has(next))continue;
-        const t=this.triangles[next];if(!t.active)continue;
-        const du=t.u-h.baseU,dv=t.v-h.baseV,a=du*px+dv*py,c=du*py-dv*px;
-        const fringe=.88+.24*noise(next,this.seed+977);
-        if(Math.hypot(a*.88,c*1.12)>radius*fringe*(t.bond>0?.79:1.28))continue;
-        inside.add(next);patch.push(next);
-      }
-      const last=this._lastSupport(patch,h.attachedCount);
-      if(last===h.face)return this._yieldSkin(h,yielding);
-      if(last>=0){
-        // A material crack can separate the gripped flap from the last
-        // anchored face. Keep only the still-connected side of that crack.
-        const allowed=new Set(patch);allowed.delete(last);
-        inside.clear();inside.add(h.face);patch.length=1;
-        for(let at=0;at<patch.length;at++)for(const id of this.triangles[patch[at]].edges){
-          const e=this.edges[id],next=e.f===patch[at]?e.g:e.f;
-          if(!e.broken && allowed.has(next) && !inside.has(next)){inside.add(next);patch.push(next);}
-        }
-      }
-      for(const f of patch){
-        const t=this.triangles[f];if(t.bond>0){t.bond=0;freed++;}
-        for(const id of t.edges){
-          const e=this.edges[id],other=e.f===f?e.g:e.f;
-          if(other>=0&&!inside.has(other)){e.broken=true;e.damage=1;}
-        }
-      }
-      h.torn=this._collect(patch);
-    }else h.lost=true;
-    for(const i of h.nodes){
-      const n=this.nodes[i];n.x=n.beforeX;n.y=n.beforeY;n.z=n.beforeZ;
-    }
-    return freed;
+    return this._yieldSkin(h,yielding);
   }
 
   _overstretched(){
@@ -1009,6 +954,7 @@ export class PeelSheet {
     // A single coarse pointer jump can place the tool well outside the sheet.
     // Move the tool there, but do not infer an entire sustained peel from it.
     const sampledStep=Math.min(travel,.55)/parts;
+    h.sample=(h.sample??0)+1;
     const fromU=h.prevU,fromV=h.prevV;
     h.prevU=u; h.prevV=v;
     const weak=1-ease((grip-.65)/.33);
@@ -1042,30 +988,28 @@ export class PeelSheet {
       const goalU=fromU+mx*(k+1)/parts,goalV=fromV+my*(k+1)/parts;
       h.driftX+=(goalU-h.goalU)*(1-h.slip*.8);h.driftY+=(goalV-h.goalV)*(1-h.slip*.8);
       h.goalU=goalU;h.goalV=goalV;
-      const old=h.faces;
-      const cracked=this._tear(h,dx,dy,shear*stick,pressure*stick,step*resistance.left);
-      if(cracked){this._splitFans(h.nodes);this._refreshDomain();}
-      if(freed||cracked)this._syncAnchors();
+      const overloaded=this._overloaded(h,dx,dy,grip,sampledStep*resistance.left);
+      if(freed)this._syncAnchors();
       this._deform(h,grip);
       freed+=this._followGrip(h,goalU,goalV,grip,sampledStep);
       out.advance+=freed/this.total;
-      if(h.torn)out.fragments.push(h.torn);
-      if(freed||cracked||h.torn||h.reliefChanged){
-        out.fragments.push(...this._separate(old,cracked||!!h.torn||!!h.reliefChanged));
-        h.reliefChanged=false;
-        if(h.torn)this._splitFans(h.nodes);
-        this._syncAnchors();
-        if(!this.triangles[h.face].active){
-          // The free chip follows the remaining part of this pointer sample
-          // without doing any more peel work after the material separates.
-          if(k+1<parts){
-            const ids=this.triangles[h.face].i;
-            const held=out.fragments.find(f=>f.drape.vertexIds.some(c=>c.every((id,j)=>id===ids[j])));
-            if(held)for(const tri of held.drape.projected)for(let j=0;j<6;j+=2){tri[j]+=u-goalU;tri[j+1]+=v-goalV;}
-          }
-          this.release();break;
-        }
+      let fragment;
+      if(!h.attachedCount)fragment=this._collect(h.faces);
+      else if(overloaded){
+        fragment=this._fracture(h);
+        // An intricate perforated region may have no safe cut at this load.
+        // Require a fresh severe turn before trying a different fracture.
+        h.crossLoad=null;
       }
+      if(fragment){
+        // Complete the raw stroke after this substep without charging the
+        // detached material any more work. Its jaw pose stays continuous.
+        if(k+1<parts)for(const tri of fragment.drape.projected)
+          for(let j=0;j<6;j+=2){tri[j]+=u-goalU;tri[j+1]+=v-goalV;}
+        out.fragments.push(fragment);
+        this._splitFans(h.nodes);this._syncAnchors();this.release();break;
+      }
+      if(freed)this._syncAnchors();
       if(h.lost){out.slip=1;this.release();break;}
     }
     out.resistance=this.held?.stuck?.signal??0;
@@ -1098,7 +1042,7 @@ export class PeelSheet {
   }
 
   serialize() {
-    return {v:1,width:this.width,height:this.height,mask:Array.from(this.mask),
+    return {v:1,fractured:this.fractured,width:this.width,height:this.height,mask:Array.from(this.mask),
       ...(this.gauges?{gauges:Array.from(this.gauges)}:{}),
       ...(this.nodes.length>this.gridNodes?{forks:this.nodes.slice(this.gridNodes).map(n=>[n.root,[...n.faces]])}:{}),
       stiffness:this.stiffness,toughness:this.toughness,seed:this.seed, heldWhenSaved:!!this.held,
@@ -1124,6 +1068,10 @@ export class PeelSheet {
       const e=sheet.edges[i]; if(!e)continue;
       e.damage=damage;e.broken=damage>=1;
     }
+    // Older runs may already contain collected chips or open slits. Preserve
+    // their geometry and do not cut them again. A new run always starts intact.
+    sheet.fractured=saved.fractured??sheet.edges.some(e=>e.broken ||
+      (e.g>=0 && sheet.triangles[e.f].active!==sheet.triangles[e.g].active));
     for(const [i,x,y,z] of saved.positions){
       const n=sheet.nodes[i]; if(n&&Number.isFinite(x+y+z)){n.x=x;n.y=y;n.z=z;}
     }

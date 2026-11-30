@@ -3,7 +3,7 @@ import {captureFallingChip,drawFallingChips} from './falling-chips.js';
 import {PeelSheet} from './physics.js';
 import {prepareCrustRelief,crustDepthPx,drawCrustStack,drawHanging} from './crust-relief.js';
 import {createHealedSkin, drawRevealedSkin} from './healed-skin.js';
-import {CLOSED_SPACING, REST_SPACING, MAX_SPACING, TOOL_ANGLE, createClosureHaptics, createResistanceHaptics, createToolGesture, drawTweezers, gripForSpacing} from './tweezers.js';
+import {CLOSED_SPACING, REST_SPACING, MAX_SPACING, TOOL_ANGLE, createToolGesture, drawTweezers, gripForSpacing} from './tweezers.js';
 
 const clamp = (v,a,b) => Math.max(a,Math.min(b,v));
 const mix = (a,b,t) => a+(b-a)*t;
@@ -451,8 +451,7 @@ export function captureDrape(sheet, fragment, drape, grip, rect, releasePull=nul
 
 export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onDemoEnd,onError,zoomInput}) {
   const ctx=canvas.getContext('2d',{alpha:false});
-  const points=new Map(), gesture=createToolGesture(), closureHaptics=createClosureHaptics();
-  const resistanceHaptics=createResistanceHaptics();
+  const points=new Map(), gesture=createToolGesture();
   let viewW=1,viewH=1,dpr=1,alive=true,frame=0,sheet=null,base=null,sprite=null,tones=null;
   let healedSkin=null, hanging=null, motionPendingSave=false;
   const falling=[];
@@ -656,7 +655,6 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
     const had=holding, freed=hanging?.fragment;
     if(caught)pose=visibleTool();
     caught=false;
-    resistanceHaptics.reset();
     if(had&&sheet)sheet.release();
     if(hanging&&animate)dropHeld();
     hanging=null;
@@ -673,7 +671,7 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
     holding=sheet.grab(uv.u,uv.v,.35/Math.max(r.w,r.h));
     return holding;
   }
-  function act(p,liveTouch=false,feelRelease=liveTouch) {
+  function act(p) {
     const previous=pose;
     pose=p;
     if(hanging) {
@@ -694,8 +692,6 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
     // temporary drawing position only while a hard bond actively resists it.
     caught=!!sheet.held&&result.resistance>0;
     const finalDetach=!demo&&!completeCalled&&sheet.done&&result.fragments.length>0;
-    if(finalDetach&&feelRelease&&!document.hidden)resistanceHaptics.finishPeel();
-    else if(liveTouch)resistanceHaptics.sample(caught);
     const released=[];
     for(const f of result.fragments){
       const fragment=drawerFragment(f);
@@ -710,7 +706,7 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
       }
     }
     if(!sheet.held||sheet.done){
-      holding=false;caught=false;resistanceHaptics.reset();
+      holding=false;caught=false;
       // An already-open pair can close again on its very next input sample.
       slipGate=p.grip>=.58;
     }
@@ -719,15 +715,12 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
   }
   function loc(e){
     const rect=canvas.getBoundingClientRect();
-    return {x:e.clientX-rect.left,y:e.clientY-rect.top,pointerType:e.pointerType};
+    return {x:e.clientX-rect.left,y:e.clientY-rect.top};
   }
-  function touchPose(live=true,feelRelease=live){
+  function touchPose(){
     if(!pair)return;
     const a=points.get(pair[0]),b=points.get(pair[1]);
-    const next=gesture.pose(a,b,{width:viewW,height:viewH});
-    const touch=a.pointerType==='touch'&&b.pointerType==='touch';
-    if(live&&touch)closureHaptics.sample(next.spacing);
-    act(next,live&&touch,feelRelease&&touch);
+    act(gesture.pose(a,b,{width:viewW,height:viewH}));
   }
   function mousePose(p){return {...p,rotation:TOOL_ANGLE,
                                   spacing:mouseSpacing,grip:gripForSpacing(mouseSpacing)};}
@@ -744,7 +737,6 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
       points.set(e.pointerId,p);
       if(points.size===2){
         pair=Array.from(points.keys());gesture.reset();
-        closureHaptics.reset();resistanceHaptics.reset();
         touchPose();
       }
     }
@@ -783,7 +775,7 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
       else if(points.size===1)panBy(p.x-previous.x,p.y-previous.y);
     }
     if(wasActive){
-      if(pendingTouch){pendingTouch=false;touchPose(false,normal);}
+      if(pendingTouch){pendingTouch=false;touchPose();}
       pair=null;release(true,normal);parkTool();gesture.reset();
     }
     points.delete(e.pointerId);
@@ -800,7 +792,7 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
     if(mouse)act(p);else{pose=p;frameSoon();}
   }
   function resetInput(){
-    if(pendingTouch&&pair){pendingTouch=false;touchPose(false);}
+    if(pendingTouch&&pair){pendingTouch=false;touchPose();}
     points.clear();pair=null;gesture.reset();mouse=false;release(true,false);parkTool();pendingTouch=false;
   }
   function finishDemo() {
@@ -906,7 +898,6 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
   ro?.observe(canvas);resize();load();
   return ()=>{
     if(!alive)return;
-    resistanceHaptics.reset();
     if(holding||hanging||motionPendingSave)release(true,false);
     falling.length=0;
     alive=false;points.clear();ro?.disconnect();cancelAnimationFrame(frame);

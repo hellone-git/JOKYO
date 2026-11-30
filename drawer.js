@@ -1,5 +1,5 @@
 import { STAGES } from './stages.js';
-import { CLOSED_SPACING, FINGER_OFFSET, TOOL_ANGLE, createClosureHaptics, createToolGesture, drawTweezers } from './tweezers.js';
+import { CLOSED_SPACING, FINGER_OFFSET, TOOL_ANGLE, createToolGesture, drawTweezers } from './tweezers.js';
 import { crustDepthPx, drawCrustStack, prepareCrustRelief } from './crust-relief.js';
 
 const stageById = new Map(STAGES.map(stage => [stage.id, stage]));
@@ -82,7 +82,6 @@ export function mountDrawer(container, { pieces = [], onUpdate, onBack }) {
   const shapeById = new Map(), images = new Map(), chipCache = new Map();
   const pointers = new Map();
   const toolGesture = createToolGesture();
-  const closureHaptics = createClosureHaptics();
   const pattern = grainPattern(ctx);
   let cachedSourcePixels = 0;
   let collection = pieces.map(p => ({ ...p })), layers = [];
@@ -257,7 +256,7 @@ export function mountDrawer(container, { pieces = [], onUpdate, onBack }) {
   }
   function local(e) {
     const b = canvas.getBoundingClientRect();
-    return {x:e.clientX - b.left, y:e.clientY - b.top, pointerType:e.pointerType};
+    return {x:e.clientX - b.left, y:e.clientY - b.top};
   }
   function world(point) { return { x: panX + point.x / zoom, y: panY + point.y / zoom }; }
   function hit(point) {
@@ -332,14 +331,12 @@ export function mountDrawer(container, { pieces = [], onUpdate, onBack }) {
   }
   function startPair() {
     toolGesture.reset();
-    closureHaptics.reset();
     seeking = true;
     lastSingle = null;
     twoFingerPose();
   }
   function twoFingerPose(canPickUp = true) {
     pose = pairPose();
-    if (canPickUp && pose.contacts.every(p => p.pointerType === 'touch')) closureHaptics.sample(pose.spacing);
     const grip = pose.grip;
     if (grab && grip < .52) { moveGrab(); place(true); seeking = false; }
     if (canPickUp && !grab && grip >= .83 && seeking) grabAt(pose);
