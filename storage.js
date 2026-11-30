@@ -192,6 +192,7 @@ export async function openStore({onError, onConflict} = {}) {
     state.runs = {};
     state.tutorials = {};
     state.lastStage = null;
+    state.leftHanded = false;
     state.pieces = pieces;
     revisions.clear();
     knownClaims.clear();
@@ -202,6 +203,7 @@ export async function openStore({onError, onConflict} = {}) {
       knownClaims.set(stage.id, new Set(stage.claimed || []));
     }
     for (const entry of meta) {
+      if (entry.key === 'leftHanded') state.leftHanded = entry.value === true;
       if (entry.key === 'last') state.lastStage = entry.value;
       if (entry.key.startsWith('intro:')) state.tutorials[entry.key.slice(6)] = true;
     }
@@ -359,6 +361,10 @@ export async function openStore({onError, onConflict} = {}) {
     clearPieces() {
       state.pieces = [];
       enqueue({type:'clear'});
+    },
+    setLeftHanded(enabled) {
+      state.leftHanded = Boolean(enabled);
+      enqueue({type:'meta', key:'leftHanded', value:state.leftHanded});
     },
     markTutorial(key) {
       if (state.tutorials[key]) return;

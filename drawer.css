@@ -84,6 +84,7 @@
 /* Touch points sit down-right of the jaws. Keep the drop target reachable
    with both fingers on the glass, including hybrid touchscreens. */
 @media (any-pointer:coarse) {
+  .left-handed .jk-d-bin {left:auto;right:13px}
   .jk-d-bin { left:13px; top:13px; right:auto; bottom:auto; }
 }
 .jk-d-bin svg { width:26px; height:26px; margin-bottom:2px; }

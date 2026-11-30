@@ -449,57 +449,40 @@ export function captureDrape(sheet, fragment, drape, grip, rect, releasePull=nul
   };
 }
 
-export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onDemoEnd,onGuideClosed,onError,zoomInput}) {
+export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onDemoEnd,onGuideClosed,onError,leftHanded=false}) {
   const ctx=canvas.getContext('2d',{alpha:false});
-  const points=new Map(), gesture=createToolGesture();
+  const points=new Map(), gesture=createToolGesture(leftHanded);
+  const hand=leftHanded?-1:1, rotation=hand*TOOL_ANGLE;
   let viewW=1,viewH=1,dpr=1,alive=true,frame=0,sheet=null,base=null,sprite=null,tones=null;
   let healedSkin=null, hanging=null, motionPendingSave=false;
   const falling=[];
-  let camera=1,pose=null,holding=false,caught=false,slipGate=false;
+  let pose=null,holding=false,caught=false,slipGate=false;
   let pair=null, merged=null;
+  let resizeDx=0,resizeDy=0;
+  function aligned(p){
+    return {...p,x:p.x+resizeDx,y:p.y+resizeDy};
+  }
   // Some touchscreens report two close fingertips as one moving contact.
   const mergeRadius=38;
   function pairPose(){
     const a=points.get(pair[0]);
     const b=merged?{x:a.x+merged.dx,y:a.y+merged.dy}:points.get(pair[1]);
-    return gesture.pose(a,b,{width:viewW,height:viewH});
+    return aligned(gesture.pose(a,b,{width:viewW,height:viewH}));
   }
   let mouse=false,mouseSpacing=CLOSED_SPACING,completeCalled=Boolean(saved?.done),loadError=false,initialTime=0,demoStarted=false;
   let lastRender=0,demoDone=false,lastCommit=0,pendingTouch=false;
-  let panX=0,panY=0,viewLeft=0,viewTop=0;
+  let viewLeft=0,viewTop=0;
   const previousTouchAction=canvas.style.touchAction;
   canvas.style.touchAction='none';
 
-  function initialRect() {
-    // Keep a little of the real photograph outside both axes even in the
-    // establishing view, so a first one-finger swipe can move it immediately.
-    const factor=1.16*Math.max(viewW/stage.width,viewH/stage.height);
-    const w=stage.width*factor,h=stage.height*factor;
-    const {box}=stage;
-    // On a narrow display the selected body region must stay within the initial crop.
-    const crop=(view,photo,origin,length)=>{
-      const margin=Math.min(16,view*.04);
-      const lo=Math.max(view-photo,margin-origin*photo);
-      const hi=Math.min(0,view-margin-(origin+length)*photo);
-      return lo<=hi ? clamp((view-photo)/2,lo,hi) : clamp(view/2-(origin+length/2)*photo,view-photo,0);
-    };
-    const x=crop(viewW,w,box.x,box.w),y=crop(viewH,h,box.y,box.h);
-    return {x,y,w,h};
-  }
-  function cameraRect(scale,dx,dy){
-    const r=initialRect(),w=r.w*scale,h=r.h*scale;
-    return {x:clamp(r.x+dx,viewW-w,0),y:clamp(r.y+dy,viewH-h,0),w,h};
-  }
-  function photoRect(){return cameraRect(camera,panX,panY);}
-  function placeCamera(scale,x,y){
-    const r=initialRect(),bounded=cameraRect(scale,x-r.x,y-r.y);
-    return {x:bounded.x-r.x,y:bounded.y-r.y};
-  }
-  function panBy(dx,dy){
-    if(!dx&&!dy)return;
-    const current=photoRect(),next=placeCamera(camera,current.x+dx,current.y+dy);
-    panX=next.x;panY=next.y;
-    frameSoon();
+  function photoRect(){
+    const {width,height,box}=stage;
+    const cx=(box.x+box.w/2)*width,cy=(box.y+box.h/2)*height;
+    const x=viewW*(leftHanded?.60:.40),y=viewH*.40;
+    // Keep the wound and its texture together. Each photo edge must extend
+    // at least as far from the wound as its corresponding viewport edge.
+    const scale=Math.max(x/cx,(viewW-x)/(width-cx),y/cy,(viewH-y)/(height-cy));
+    return {x:x-cx*scale,y:y-cy*scale,w:width*scale,h:height*scale};
   }
   function patchRect(){
     const r=photoRect(),b=stage.box;
@@ -516,29 +499,19 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
   }
   function resting(){
     const c=project(.5,.5);
-    return {x:clamp(c.x+39,18,Math.max(18,viewW-90)),
+    return {x:clamp(c.x+hand*39,18,Math.max(18,viewW-18)),
             y:clamp(c.y+47,38,Math.max(38,viewH-175)),spacing:REST_SPACING,
-            rotation:TOOL_ANGLE,displayScale:.62,atRest:true};
+            rotation,displayScale:.62,atRest:true};
   }
   function visibleTool() {
     const contact=caught&&sheet?.contact;
     return contact?{...pose,...project(contact.u,contact.v)}:pose;
   }
-  function checkCameraGrip(rawUV) {
-    if(!rawUV)return;
-    // A hard anchor deliberately trails the fingers. Compare with the raw target
-    // to detect camera clamping without spending fictitious peel work.
-    const point=project(rawUV.u,rawUV.v);
-    if(Math.hypot(point.x-pose.x,point.y-pose.y)>.75){
-      release(!demo,false);
-      slipGate=true;
-    }
-  }
   function parkTool(){
     if(!pose || pose.atRest)return;
     // Only the two jaws open. The world, the tip, and the shaft orientation
     // remain where the user left them. A second touch can pick it up again.
-    pose={x:pose.x,y:pose.y,rotation:TOOL_ANGLE,reach:pose.reach,
+    pose={x:pose.x,y:pose.y,rotation,reach:pose.reach,
           spacing:REST_SPACING,grip:gripForSpacing(REST_SPACING)};
   }
   function resize() {
@@ -547,10 +520,9 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
     const pixelRatio=Math.min(2,window.devicePixelRatio||1);
     const left=b.left||0,top=b.top||0;
     if(Math.abs(b.width-viewW)<.2&&Math.abs(b.height-viewH)<.2&&dpr===pixelRatio&&left===viewLeft&&top===viewTop)return;
-    const first=viewW===1 && viewH===1,active=!!pair||mouse;
-    const previous=photoRect(),rawUV=holding?world(pose):null;
+    const first=viewW===1 && viewH===1;
+    const rawUV=holding?world(pose):null;
     const oldW=viewW,oldH=viewH;
-    const from=active&&pose?{x:pose.x,y:pose.y}:{x:oldW/2,y:oldH/2};
     const shiftX=viewLeft-left,shiftY=viewTop-top;
     viewLeft=left;viewTop=top;viewW=b.width;viewH=b.height;dpr=pixelRatio;
     canvas.width=Math.round(viewW*dpr);canvas.height=Math.round(viewH*dpr);
@@ -560,28 +532,18 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
     for(const point of points.values()){point.x+=shiftX;point.y+=shiftY;}
     if(pair){
       pose=pairPose();
-      pose.x=clamp(pose.x,0,viewW);pose.y=clamp(pose.y,0,viewH);
     }else if(pose){
       pose.x=clamp(mouse?pose.x+shiftX:pose.x*viewW/oldW,0,viewW);
       pose.y=clamp(mouse?pose.y+shiftY:pose.y*viewH/oldH,0,viewH);
     }
-    const to=active&&pose?pose:{x:viewW/2,y:viewH/2},r=initialRect();
-    const next=placeCamera(camera,to.x-(from.x-previous.x)/previous.w*r.w*camera,
-                                  to.y-(from.y-previous.y)/previous.h*r.h*camera);
-    panX=next.x;panY=next.y;
-    checkCameraGrip(rawUV);frameSoon();
-  }
-  function manualZoom(){
-    const percent=zoomInput.valueAsNumber;
-    if(!Number.isFinite(percent))return;
-    const nextScale=clamp(percent/100,1,5);
-    if(nextScale===camera)return;
-    const old=photoRect(),ratio=nextScale/camera,rawUV=holding?world(pose):null;
-    // A live grip stays on its photographed UV; an ordinary zoom uses the viewport center.
-    const cx=holding&&pose?pose.x:viewW/2,cy=holding&&pose?pose.y:viewH/2;
-    const next=placeCamera(nextScale,cx-(cx-old.x)*ratio,cy-(cy-old.y)*ratio);
-    camera=nextScale;panX=next.x;panY=next.y;
-    checkCameraGrip(rawUV);
+    if(pose?.atRest)pose=resting();
+    if(rawUV && (pair||mouse)){
+      // Rebase the input origin when browser chrome changes the canvas size.
+      // A resize alone must not move the jaws relative to the attached sheet.
+      const sameContact=project(rawUV.u,rawUV.v);
+      resizeDx+=sameContact.x-pose.x;resizeDy+=sameContact.y-pose.y;
+      pose={...pose,...sameContact};
+    }
     frameSoon();
   }
   function drawerFragment(f) {
@@ -728,7 +690,7 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
     if(!pair)return;
     act(pairPose());
   }
-  function mousePose(p){return {...p,rotation:TOOL_ANGLE,
+  function mousePose(p){return {...aligned(p),rotation,
                                   spacing:mouseSpacing,grip:gripForSpacing(mouseSpacing)};}
   function pointerDown(e){
     if(loadError){load();return;}
@@ -737,13 +699,13 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
     const p=loc(e);
     if(e.pointerType==='mouse'){
       if(e.button!==0||points.size)return;
-      mouse=true;act(mousePose(p));
+      resizeDx=resizeDy=0;mouse=true;act(mousePose(p));
     }else{
       if(mouse||points.has(e.pointerId))return;
       points.set(e.pointerId,p);
       if(points.size===2){
         pair=Array.from(points.keys());
-        if(!merged)gesture.reset();
+        if(!merged){gesture.reset();resizeDx=resizeDy=0;}
         merged=null;
         touchPose();
       }
@@ -759,7 +721,6 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
     if(!previous)return;
     points.set(e.pointerId,p);
     if(pair?.includes(e.pointerId)){pendingTouch=true;frameSoon();}
-    else if(points.size===1)panBy(p.x-previous.x,p.y-previous.y);
   }
   function pointerEnd(e){
     if(demo)return;
@@ -767,10 +728,10 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
     if(e.pointerType==='mouse'){
       if(!mouse)return;
       if(normal&&Number.isFinite(e.clientX)&&Number.isFinite(e.clientY)){
-        const p=loc(e);
-        if(pose&&(p.x!==pose.x||p.y!==pose.y))act(mousePose(p));
+        const p=mousePose(loc(e));
+        if(pose&&(p.x!==pose.x||p.y!==pose.y))act(p);
       }
-      mouse=false;release(true,normal);parkTool();frameSoon();return;
+      mouse=false;release(true,normal);parkTool();resizeDx=resizeDy=0;frameSoon();return;
     }
     const previous=points.get(e.pointerId);
     if(!previous)return;
@@ -780,7 +741,6 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
     if(normal&&Number.isFinite(e.clientX)&&Number.isFinite(e.clientY)){
       const p=loc(e);
       if(wasActive&&(p.x!==previous.x||p.y!==previous.y)){points.set(e.pointerId,p);pendingTouch=true;}
-      else if(points.size===1)panBy(p.x-previous.x,p.y-previous.y);
     }
     if(wasActive){
       if(pendingTouch){pendingTouch=false;touchPose();}
@@ -791,12 +751,11 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
         pair=pair.filter(id=>id!==e.pointerId);
         merged={dx:ended.x-other.x,dy:ended.y-other.y};
       }else{
-        merged=null;pair=null;release(true,normal);parkTool();gesture.reset();
+        merged=null;pair=null;resizeDx=resizeDy=0;release(true,normal);parkTool();gesture.reset();
       }
     }
     points.delete(e.pointerId);
     // An already-down third finger never substitutes itself into a live grip.
-    // The last remaining finger can pan immediately from its current position.
     frameSoon();
   }
   function wheel(e) {
@@ -809,7 +768,7 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
   }
   function resetInput(){
     if(pendingTouch&&pair){pendingTouch=false;touchPose();}
-    points.clear();merged=null;pair=null;gesture.reset();mouse=false;release(true,false);parkTool();pendingTouch=false;
+    points.clear();merged=null;pair=null;resizeDx=resizeDy=0;gesture.reset();mouse=false;release(true,false);parkTool();pendingTouch=false;
   }
   function finishDemo() {
     if(demoDone || !alive)return;
@@ -820,14 +779,14 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
     const t=(now-initialTime)/1000;
     if(t>=6.5){finishDemo();return;}
     const center=project(.49,.5),r=patchRect();
-    const restingTip={x:center.x+Math.min(42,viewW*.11),y:center.y+34};
+    const restingTip={x:center.x+hand*Math.min(42,viewW*.11),y:center.y+34};
     const approach=ease((t-.9)/1.15),pull=ease((t-2.75)/1.45);
     const open=mix(REST_SPACING,MAX_SPACING,ease((t-.50)/.65));
     const spacing=mix(open,CLOSED_SPACING,ease((t-1.75)/.70));
     const p={
-      x:mix(restingTip.x,center.x,approach)+pull*Math.min(91,r.w*.51),
+      x:mix(restingTip.x,center.x,approach)+hand*pull*Math.min(91,r.w*.51),
       y:mix(restingTip.y,center.y,approach)-pull*Math.min(66,r.h*.36),
-      spacing,rotation:TOOL_ANGLE,grip:gripForSpacing(spacing),ghost:t>.63&&t<4.8,
+      spacing,rotation,grip:gripForSpacing(spacing),ghost:t>.63&&t<4.8,
       displayScale:mix(.62,1,ease((t-.50)/.65)),atRest:t<.50
     };
     if(t>=2.45 && !demoStarted){demoStarted=true;onGuideClosed?.();}
@@ -909,7 +868,6 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
     [window,'resize',resize],[window,'blur',resetInput],[window,'pagehide',resetInput],
     [document,'visibilitychange',visibility]
   ];
-  if(zoomInput)listeners.push([zoomInput,'input',manualZoom]);
   for(const [target,type,handler,options] of listeners)target.addEventListener(type,handler,options);
   const ro=typeof ResizeObserver==='function'?new ResizeObserver(resize):null;
   ro?.observe(canvas);resize();load();

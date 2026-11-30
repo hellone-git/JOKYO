@@ -50,11 +50,6 @@ button {touch-action:manipulation}
 .play-bar h1 {margin:0;font:600 1.32rem/1.4 var(--serif)}
 .play-field {position:relative;min-height:0;flex:1;isolation:isolate;background:#e9dfd6}
 .play-field canvas {display:block;height:100%;width:100%;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
-.play-foot {flex:none;display:grid;grid-template-columns:auto minmax(0,1fr) 4.8ch;align-items:center;gap:clamp(.65rem,3vw,1rem);padding:2px clamp(1rem,5vw,1.5rem) max(2px,env(safe-area-inset-bottom));background:var(--paper);border-top:1px solid var(--line);font-size:.875rem}
-.play-foot label {font-weight:600}
-.play-foot input {width:100%;height:44px;margin:0;accent-color:var(--wine);touch-action:none;cursor:pointer}
-.play-foot input:focus-visible {outline:2px solid var(--wine);outline-offset:2px;border-radius:4px}
-.play-foot output {font-variant-numeric:tabular-nums;text-align:right;color:var(--muted)}
 .completion {pointer-events:none;position:absolute;inset:auto 1rem max(1.3rem,env(safe-area-inset-bottom));padding:1.1rem;background:#faf7efed;border:1px solid var(--line);border-radius:8px;box-shadow:0 5px 28px #33281f3a;text-align:center}
 @media (prefers-reduced-motion:no-preference) {
   .completion[role="status"] {animation:reveal-completion .28s ease-out}
@@ -79,3 +74,9 @@ dialog p {font-size:.94rem;line-height:1.65;color:var(--muted);margin:0 0 1.1rem
 @media(max-height:650px){.home{padding-top:1.8rem}.home .brand{font-size:4.5rem;margin-bottom:.9rem}.future{padding:.75rem 0}.home .main-entry{padding:.75rem 0}.home .home-space{min-height:1rem}}
 
 .guide-hint {position:absolute;inset:auto 1rem 1rem;margin:0 auto;padding:.7rem 1rem;max-width:25rem;background:#fffaf2f5;color:#392824;border-radius:.5rem;text-align:center;font-size:1rem;line-height:1.5;pointer-events:none}
+
+.home {position:relative}
+.home .settings-entry {position:absolute;right:clamp(1.45rem,5.9vw,3.4rem);top:max(.6rem,env(safe-area-inset-top));min-height:44px;color:var(--wine);font-weight:600}
+.hand-setting {display:flex;justify-content:space-between;align-items:center;min-height:58px;border-bottom:1px solid var(--line);cursor:pointer}
+.hand-setting input {width:22px;height:22px;accent-color:var(--wine)}
+.play-shell {overflow:hidden;overscroll-behavior:none}

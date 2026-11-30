@@ -5,7 +5,7 @@ import { openStore } from './storage.js';
 
 const app = document.querySelector('#app');
 const notice = document.querySelector('#notice');
-const pageTitles = { home: 'JOKYO', stages: 'ステージ選択', drawer: '引き出し', guide: 'かさぶた' };
+const pageTitles = { home: 'JOKYO', settings: '設定', stages: 'ステージ選択', drawer: '引き出し', guide: 'かさぶた' };
 let store, cleanup = () => {}, route = '', renderKey = 0, noticeTimer, stageScroll = 0;
 
 function announce(message, duration = 5500) {
@@ -28,14 +28,24 @@ function openContent() {
 function home() {
   const unfinished = s => store.state.runs[s.id] && !store.state.plays[s.id]?.done;
   const resumeStage = STAGES.find(s => s.id === Number(store.state.lastStage) && unfinished(s)) || STAGES.find(unfinished);
-  app.innerHTML = `<section class="home"><h1 class="brand" lang="en">JOKYO</h1>
+  app.innerHTML = `<section class="home"><button class="settings-entry" type="button">設定</button><h1 class="brand" lang="en">JOKYO</h1>
     <div class="home-list"><button class="main-entry" type="button">かさぶた</button>
     ${resumeStage ? '<button class="resume" type="button">続きから</button>' : ''}
     ${['耳垢','爪の間のゴミ','生えかけの毛'].map(name => `<div class="future"><strong>${name}</strong><span>準備中</span></div>`).join('')}
     </div><div class="home-space"></div><button class="storage-entry" type="button">引き出し</button></section>`;
+  app.querySelector('.settings-entry').onclick = () => go('settings');
   app.querySelector('.main-entry').onclick = openContent;
   app.querySelector('.resume')?.addEventListener('click', () => go('play-' + resumeStage.id));
   app.querySelector('.storage-entry').onclick = () => go('drawer');
+}
+function settings() {
+  app.innerHTML = `<section class="subshell"><header class="stage-header">
+    <div class="bar"><button id="back" type="button">戻る</button></div><h1>設定</h1></header>
+    <label class="hand-setting">左利きモード<input type="checkbox" id="left-hand"></label></section>`;
+  const choice = app.querySelector('#left-hand');
+  choice.checked = store.state.leftHanded;
+  choice.onchange = () => store.setLeftHanded(choice.checked);
+  app.querySelector('#back').onclick = () => closeScreen('home');
 }
 function stages() {
   app.innerHTML = `<section class="subshell"><header class="stage-header">
@@ -80,20 +90,11 @@ function play(stage, demo) {
     ${demo ? '<button id="skip" type="button">スキップ</button>' : '<button id="reset" type="button">リセット</button>'}</header>
     <div class="play-field"><canvas aria-label="${demo ? '二本指の操作案内' : stage.name+'のかさぶたとピンセット'}"></canvas>
     ${demo ? '<p class="guide-hint" hidden>先端がちょうど閉じたくらいが、いちばん剥がしやすいです。</p>' : ''}</div>
-    <footer class="play-foot"><label for="play-zoom">倍率</label>
-    <input type="range" id="play-zoom" min="100" max="500" step="5" value="100" aria-valuetext="100%">
-    <output for="play-zoom" aria-hidden="true">100%</output></footer></section>`;
+    </section>`;
   app.querySelector('#back').onclick = () => closeScreen(demo ? 'home' : 'stages');
   if (demo) app.querySelector('#skip').onclick = () => closeScreen('stages');
   else app.querySelector('#reset').onclick = () => resetDialog(stage);
   const field = app.querySelector('.play-field');
-  const zoomInput = app.querySelector('#play-zoom');
-  const zoomValue = app.querySelector('.play-foot output');
-  zoomInput.oninput = () => {
-    const value = zoomInput.value + '%';
-    zoomValue.value = value;
-    zoomInput.setAttribute('aria-valuetext', value);
-  };
   function completed(announceClear = true) {
     if (key !== renderKey || demo || field.querySelector('.completion')) return;
     const card = document.createElement('section');
@@ -111,7 +112,7 @@ function play(stage, demo) {
   }
   if (saved?.done) completed(false);
   cleanup = mountPlay(field.querySelector('canvas'), {
-    stage, saved, demo, zoomInput,
+    stage, saved, demo, leftHanded:store.state.leftHanded,
     onGuideClosed() { field.querySelector('.guide-hint').hidden = false; },
     onChange(snapshot, fragments = []) {
       if (!demo && key === renderKey) store.savePlay(stage.id, snapshot, fragments, run);
@@ -124,7 +125,7 @@ function play(stage, demo) {
 function drawer() {
   app.innerHTML = '<section class="drawer-shell"></section>';
   cleanup = mountDrawer(app.firstElementChild, {
-    pieces: store.state.pieces,
+    pieces: store.state.pieces, leftHanded:store.state.leftHanded,
     onUpdate(next, opts) { if (opts?.clearAll) store.clearPieces(); else store.setPieces(next); },
     onBack() { closeScreen('home'); }
   });
@@ -141,6 +142,7 @@ function show(requested) {
   if (stage) play(stage, false);
   else if (route === 'guide') play(STAGES[0], true);
   else if (route === 'stages') stages();
+  else if (route === 'settings') settings();
   else if (route === 'drawer') drawer();
   else home();
 }

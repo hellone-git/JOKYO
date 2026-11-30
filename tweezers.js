@@ -1,6 +1,6 @@
 // CSS centimeters are nominal and vary physically across devices. Ordinary
 // grips close at a fixed finger spacing; only an over-wide start has an offset.
-export const CLOSED_SPACING = 117;
+export const CLOSED_SPACING = 98;
 export const REST_SPACING = 154;
 export const MAX_SPACING = 189;
 export const FINGER_OFFSET = 156;
@@ -28,7 +28,8 @@ export function gripForSpacing(spacing) {
   return clamp(contact+.027*tighter,0,1.75);
 }
 
-export function createToolGesture() {
+export function createToolGesture(leftHanded=false) {
+  const direction=leftHanded?1:-1;
   let openingOffset=null;
   function reset() { openingOffset=null; }
   function pose(a,b,bounds) {
@@ -40,9 +41,9 @@ export function createToolGesture() {
     const x=bounds?clamp(midX,0,bounds.width):midX;
     const y=bounds?clamp(midY,0,bounds.height):midY;
     // Shorten equally on both axes near the left or top border, preserving 45°.
-    const offset=bounds?Math.min(diagonalOffset,x,y):diagonalOffset;
-    return {x:x-offset,y:y-offset,midX,midY,spacing,rawSpacing,reach:offset/Math.SQRT1_2,
-            rotation:TOOL_ANGLE,grip:gripForSpacing(spacing),contacts:[a,b]};
+    const offset=bounds?Math.min(diagonalOffset,leftHanded?bounds.width-x:x,y):diagonalOffset;
+    return {x:x+direction*offset,y:y-offset,midX,midY,spacing,rawSpacing,reach:offset/Math.SQRT1_2,
+            rotation:direction*Math.PI/4,grip:gripForSpacing(spacing),contacts:[a,b]};
   }
   return {pose,reset};
 }
@@ -322,12 +323,12 @@ export function drawTweezers(ctx,pose) {
   if(!pose||!Number.isFinite(pose.x+pose.y))return;
   const rest=!!pose.atRest;
   const spacing=clamp(pose.spacing??CLOSED_SPACING,0,MAX_SPACING);
-  const angle=TOOL_ANGLE,reach=clamp(pose.reach??FINGER_OFFSET,0,FINGER_OFFSET);
+  const angle=pose.rotation??TOOL_ANGLE,reach=clamp(pose.reach??FINGER_OFFSET,0,FINGER_OFFSET);
   const scale=clamp(pose.displayScale??1,.15,2.5);
   const density=clamp(Math.hypot(ctx.getTransform().a,ctx.getTransform().b)||1,1,1.75);
   let stamp=cachedTool.get(ctx);
   if(!stamp){stamp={};cachedTool.set(ctx,stamp);}
-  const key=[Math.round(spacing*9),Math.round(reach*9),rest?1:0,scale,density].join('/');
+  const key=[Math.round(spacing*9),Math.round(reach*9),rest?1:0,angle,scale,density].join('/');
   if(stamp.key!==key){
     stamp.bitmap?.close?.();stamp.bitmap=null;stamp.repeats=0;
     renderToolStamp(stamp,spacing,reach,angle,rest,scale,density);stamp.key=key;

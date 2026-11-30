@@ -63,9 +63,9 @@ function grainPattern(ctx) {
   return ctx.createPattern(tile, 'repeat');
 }
 
-export function mountDrawer(container, { pieces = [], onUpdate, onBack }) {
+export function mountDrawer(container, { pieces = [], leftHanded=false, onUpdate, onBack }) {
   const root = document.createElement('section');
-  root.className = 'jk-drawer';
+  root.className = leftHanded?'jk-drawer left-handed':'jk-drawer';
   root.setAttribute('aria-label', '引き出し');
   root.innerHTML = `
     <header class="jk-d-head"><button class="jk-d-back" type="button" aria-label="戻る"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 4-8 8 8 8"/></svg></button><h1>引き出し</h1><span class="jk-d-count" aria-live="polite"></span></header>
@@ -81,7 +81,8 @@ export function mountDrawer(container, { pieces = [], onUpdate, onBack }) {
   const listen = (node, type, fn, options = {}) => node.addEventListener(type, fn, { ...options, signal: abort.signal });
   const shapeById = new Map(), images = new Map(), chipCache = new Map();
   const pointers = new Map();
-  const toolGesture = createToolGesture();
+  const toolGesture = createToolGesture(leftHanded);
+  const rotation=leftHanded?-TOOL_ANGLE:TOOL_ANGLE;
   const pattern = grainPattern(ctx);
   let cachedSourcePixels = 0;
   let collection = pieces.map(p => ({ ...p })), layers = [];
@@ -115,10 +116,11 @@ export function mountDrawer(container, { pieces = [], onUpdate, onBack }) {
     const vw = width / zoom, vh = height / zoom;
     // Leave room to put both fingertips down-right of any saved piece.
     const padding = touchPointers?.matches ? (FINGER_OFFSET*Math.SQRT1_2 + CLOSED_SPACING/2 + 8) / zoom : 0;
-    const right = limits.right + padding, bottom = limits.bottom + padding;
-    const xSpace = Math.max(0, vw - (right - limits.left)) * .5;
+    const left = limits.left - (leftHanded ? padding : 0);
+    const right = limits.right + (leftHanded ? 0 : padding), bottom = limits.bottom + padding;
+    const xSpace = Math.max(0, vw - (right - left)) * .5;
     const ySpace = Math.max(0, vh - (bottom - limits.top)) * .5;
-    panX = clamp(panX, limits.left - xSpace, Math.max(limits.left - xSpace, right - vw + xSpace));
+    panX = clamp(panX, left - xSpace, Math.max(left - xSpace, right - vw + xSpace));
     panY = clamp(panY, limits.top - ySpace, Math.max(limits.top - ySpace, bottom - vh + ySpace));
   }
   function defer() { if (!disposed && !raf) raf = requestAnimationFrame(paint); }
@@ -230,6 +232,10 @@ export function mountDrawer(container, { pieces = [], onUpdate, onBack }) {
     // The fixed diagonal cannot reach the lower/right bezel. Scroll on that
     // side as the outer fingertip approaches it, or on the far side with the tip.
     function edgeSpeed(axis,extent) {
+      if(axis==='x' && leftHanded && pose.contacts){
+        if(pose.x>extent-edge)return speed(pose.x,extent);
+        return Math.min(0,speed(Math.min(...pose.contacts.map(p=>p.x)),extent));
+      }
       if(!pose.contacts || pose[axis]<edge)return speed(pose[axis],extent);
       const outer=Math.max(pose.contacts[0][axis],pose.contacts[1][axis]);
       return Math.max(0,speed(outer,extent));
@@ -350,7 +356,7 @@ export function mountDrawer(container, { pieces = [], onUpdate, onBack }) {
     pointers.set(e.pointerId, pos);
     try { canvas.setPointerCapture(e.pointerId); } catch {}
     if (e.pointerType === 'mouse') {
-      const mousePose = { ...pos, spacing:CLOSED_SPACING, rotation:TOOL_ANGLE };
+      const mousePose = { ...pos, spacing:CLOSED_SPACING, rotation };
       if (grabAt(mousePose)) {
         pose = mousePose; moveGrab();
       }
@@ -364,7 +370,7 @@ export function mountDrawer(container, { pieces = [], onUpdate, onBack }) {
     if (!pointers.has(e.pointerId)) return;
     const pos = local(e); pointers.set(e.pointerId, pos);
     if (e.pointerType === 'mouse' && grab) {
-      pose = {...pos, spacing:CLOSED_SPACING, rotation:TOOL_ANGLE}; moveGrab();
+      pose = {...pos, spacing:CLOSED_SPACING, rotation}; moveGrab();
     } else if (pointers.size === 2) pairDirty = true;
     else if (lastSingle) {
       panX -= (pos.x - lastSingle.x) / zoom; panY -= (pos.y-lastSingle.y)/zoom;
