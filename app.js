@@ -93,10 +93,11 @@ function play(stage, demo) {
     zoomValue.value = value;
     zoomInput.setAttribute('aria-valuetext', value);
   };
-  function completed() {
+  function completed(announceClear = true) {
     if (key !== renderKey || demo || field.querySelector('.completion')) return;
     const card = document.createElement('section');
-    card.className = 'completion'; card.setAttribute('role','status');
+    card.className = 'completion';
+    if (announceClear) card.setAttribute('role','status');
     card.innerHTML = '<p>すべて剥がれました</p><div><button type="button">ステージ選択</button><button class="primary" type="button">次の一枚</button></div>';
     const [choose,next] = card.querySelectorAll('button');
     choose.onclick = () => closeScreen('stages');
@@ -107,6 +108,7 @@ function play(stage, demo) {
     };
     field.append(card);
   }
+  if (saved?.done) completed(false);
   cleanup = mountPlay(field.querySelector('canvas'), {
     stage, saved, demo, zoomInput,
     onChange(snapshot, fragments = []) {

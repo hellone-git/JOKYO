@@ -81,6 +81,11 @@
   background:rgba(235,229,210,.67); color:#6b6c59;
   font-size:11px; font-weight:600; letter-spacing:.04em;
 }
+/* Touch points sit down-right of the jaws. Keep the drop target reachable
+   with both fingers on the glass, including hybrid touchscreens. */
+@media (any-pointer:coarse) {
+  .jk-d-bin { left:13px; top:13px; right:auto; bottom:auto; }
+}
 .jk-d-bin svg { width:26px; height:26px; margin-bottom:2px; }
 .jk-d-bin.is-hover { border-color:var(--d-rust); color:#884b33; background:rgba(224,197,164,.66); }
 .jk-d-footer { display:flex; align-items:center; justify-content:center; padding: clamp(15px,3.5vh,34px) 22px calc(clamp(18px,3.7vh,35px) + env(safe-area-inset-bottom, 0px)); }

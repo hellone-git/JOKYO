@@ -55,7 +55,8 @@ button {touch-action:manipulation}
 .play-foot input {width:100%;height:44px;margin:0;accent-color:var(--wine);touch-action:none;cursor:pointer}
 .play-foot input:focus-visible {outline:2px solid var(--wine);outline-offset:2px;border-radius:4px}
 .play-foot output {font-variant-numeric:tabular-nums;text-align:right;color:var(--muted)}
-.completion {position:absolute;inset:auto 1rem max(1.3rem,env(safe-area-inset-bottom));padding:1.1rem;background:#faf7efed;border:1px solid var(--line);border-radius:8px;box-shadow:0 5px 28px #33281f3a;text-align:center}
+.completion {pointer-events:none;position:absolute;inset:auto 1rem max(1.3rem,env(safe-area-inset-bottom));padding:1.1rem;background:#faf7efed;border:1px solid var(--line);border-radius:8px;box-shadow:0 5px 28px #33281f3a;text-align:center}
+.completion button {pointer-events:auto}
 .completion p {margin:0 0 .85rem;font:600 1.22rem var(--serif)}
 .completion div {display:flex;justify-content:center;gap:.6rem}
 .completion button,.dialog-actions button {border:1px solid var(--line);border-radius:5px;padding:.65rem .9rem;min-height:44px;background:var(--paper);font-weight:600}

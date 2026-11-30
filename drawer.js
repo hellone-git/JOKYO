@@ -1,5 +1,5 @@
 import { STAGES } from './stages.js';
-import { CLOSED_SPACING, createToolGesture, drawTweezers } from './tweezers.js';
+import { CLOSED_SPACING, FINGER_OFFSET, TOOL_ANGLE, createClosureHaptics, createToolGesture, drawTweezers } from './tweezers.js';
 import { crustDepthPx, drawCrustStack, prepareCrustRelief } from './crust-relief.js';
 
 const stageById = new Map(STAGES.map(stage => [stage.id, stage]));
@@ -82,6 +82,7 @@ export function mountDrawer(container, { pieces = [], onUpdate, onBack }) {
   const shapeById = new Map(), images = new Map(), chipCache = new Map();
   const pointers = new Map();
   const toolGesture = createToolGesture();
+  const closureHaptics = createClosureHaptics();
   const pattern = grainPattern(ctx);
   let cachedSourcePixels = 0;
   let collection = pieces.map(p => ({ ...p })), layers = [];
@@ -89,6 +90,7 @@ export function mountDrawer(container, { pieces = [], onUpdate, onBack }) {
   let maxZ = 0, raf = 0, disposed = false, grab = null, pose = null, lastSingle = null;
   let layoutReady = false, overBin = false, seeking = true, pairDirty = false, lastTime = 0;
   let limits = { left: 0, right: 1, top: 0, bottom: 1 };
+  const touchPointers = window.matchMedia?.('(any-pointer: coarse)');
 
   function send(options) {
     onUpdate(collection.map(piece => ({ ...piece })), options);
@@ -112,10 +114,13 @@ export function mountDrawer(container, { pieces = [], onUpdate, onBack }) {
   }
   function clampCamera() {
     const vw = width / zoom, vh = height / zoom;
-    const xSpace = Math.max(0, vw - (limits.right - limits.left)) * 0.5;
-    const ySpace = Math.max(0, vh - (limits.bottom - limits.top)) * 0.5;
-    panX = clamp(panX, limits.left - xSpace, Math.max(limits.left - xSpace, limits.right - vw + xSpace));
-    panY = clamp(panY, limits.top - ySpace, Math.max(limits.top - ySpace, limits.bottom - vh + ySpace));
+    // Leave room to put both fingertips down-right of any saved piece.
+    const padding = touchPointers?.matches ? (FINGER_OFFSET*Math.SQRT1_2 + CLOSED_SPACING/2 + 8) / zoom : 0;
+    const right = limits.right + padding, bottom = limits.bottom + padding;
+    const xSpace = Math.max(0, vw - (right - limits.left)) * .5;
+    const ySpace = Math.max(0, vh - (bottom - limits.top)) * .5;
+    panX = clamp(panX, limits.left - xSpace, Math.max(limits.left - xSpace, right - vw + xSpace));
+    panY = clamp(panY, limits.top - ySpace, Math.max(limits.top - ySpace, bottom - vh + ySpace));
   }
   function defer() { if (!disposed && !raf) raf = requestAnimationFrame(paint); }
   function refreshSize() {
@@ -223,7 +228,14 @@ export function mountDrawer(container, { pieces = [], onUpdate, onBack }) {
     const dt = Math.min(0.035, Math.max(0, (now - lastTime) / 1000));
     const edge = Math.min(36, width / 7, height / 7);
     const speed = (v, max) => v < edge ? -clamp((edge - v) / edge,0,1) : v > max - edge ? clamp((v - (max-edge)) / edge,0,1) : 0;
-    const dx = speed(pose.x,width), dy = speed(pose.y,height);
+    // The fixed diagonal cannot reach the lower/right bezel. Scroll on that
+    // side as the outer fingertip approaches it, or on the far side with the tip.
+    function edgeSpeed(axis,extent) {
+      if(!pose.contacts || pose[axis]<edge)return speed(pose[axis],extent);
+      const outer=Math.max(pose.contacts[0][axis],pose.contacts[1][axis]);
+      return Math.max(0,speed(outer,extent));
+    }
+    const dx=edgeSpeed('x',width),dy=edgeSpeed('y',height);
     if (dx || dy) {
       panX += dx * 140 * dt / zoom; panY += dy * 140 * dt / zoom;
       moveGrab(); defer();
@@ -243,7 +255,10 @@ export function mountDrawer(container, { pieces = [], onUpdate, onBack }) {
     if (grab) drawPiece(grab.piece);
     if (pose) drawTweezers(ctx, pose);
   }
-  function local(e) { const b = canvas.getBoundingClientRect(); return { x: e.clientX - b.left, y: e.clientY - b.top }; }
+  function local(e) {
+    const b = canvas.getBoundingClientRect();
+    return {x:e.clientX - b.left, y:e.clientY - b.top, pointerType:e.pointerType};
+  }
   function world(point) { return { x: panX + point.x / zoom, y: panY + point.y / zoom }; }
   function hit(point) {
     const w = world(point);
@@ -265,12 +280,12 @@ export function mountDrawer(container, { pieces = [], onUpdate, onBack }) {
     }
     return near;
   }
-  function grabAt(point, toolAngle) {
+  function grabAt(point) {
     const p = hit(point);
     if (!p) return false;
     const w = world(point);
     grab = {
-      piece: p, dx:p.x - w.x, dy:p.y - w.y, toolAngle,
+      piece: p, dx:p.x - w.x, dy:p.y - w.y, fingerAngle:point.fingerAngle??0,
       x:p.x, y:p.y, z:p.z, rotation:p.rotation
     };
     p.z = maxZ + 1;
@@ -284,7 +299,7 @@ export function mountDrawer(container, { pieces = [], onUpdate, onBack }) {
     if (!grab || !pose) return;
     const w = world(pose);
     // Rotate the piece around the precise spot caught by the tips, not its center.
-    const turn = pose.rotation - grab.toolAngle;
+    const turn = (pose.fingerAngle??0) - grab.fingerAngle;
     const cos = Math.cos(turn), sin = Math.sin(turn);
     grab.piece.x = w.x + grab.dx * cos - grab.dy * sin;
     grab.piece.y = w.y + grab.dx * sin + grab.dy * cos;
@@ -308,28 +323,26 @@ export function mountDrawer(container, { pieces = [], onUpdate, onBack }) {
   }
   function pairPose() {
     const [a,b] = pointers.values();
-    return toolGesture.pose(a,b,{width,height});
+    const p=toolGesture.pose(a,b,{width,height});
+    // A drawer piece can turn about its grip while the steel stays on its diagonal.
+    // Choose the nearest angle of the finger line as it crosses ±π or the fingers cross.
+    const angle=Math.atan2(b.y-a.y,b.x-a.x), previous=pose?.fingerAngle??angle;
+    p.fingerAngle=p.rawSpacing<11?previous:angle+Math.PI*Math.round((previous-angle)/Math.PI);
+    return p;
   }
   function startPair() {
-    const previous = pose?.contacts;
-    const [a,b] = pointers.values();
-    // The two pointer IDs can come back in either order. Regripping the same
-    // handles should put the tips on the same side after a half-turn.
-    const near = (p, q) => Math.hypot(p.x-q.x,p.y-q.y) <= 42;
-    const sameHandles = previous && (
-      (near(a,previous[0]) && near(b,previous[1])) ||
-      (near(b,previous[0]) && near(a,previous[1]))
-    );
-    toolGesture.reset(sameHandles ? pose.rotation : undefined);
+    toolGesture.reset();
+    closureHaptics.reset();
     seeking = true;
     lastSingle = null;
     twoFingerPose();
   }
   function twoFingerPose(canPickUp = true) {
     pose = pairPose();
+    if (canPickUp && pose.contacts.every(p => p.pointerType === 'touch')) closureHaptics.sample(pose.spacing);
     const grip = pose.grip;
     if (grab && grip < .52) { moveGrab(); place(true); seeking = false; }
-    if (canPickUp && !grab && grip >= .83 && seeking) grabAt(pose, pose.rotation);
+    if (canPickUp && !grab && grip >= .83 && seeking) grabAt(pose);
     if (grip < .52) seeking = true;
     moveGrab();
   }
@@ -340,8 +353,8 @@ export function mountDrawer(container, { pieces = [], onUpdate, onBack }) {
     pointers.set(e.pointerId, pos);
     try { canvas.setPointerCapture(e.pointerId); } catch {}
     if (e.pointerType === 'mouse') {
-      const mousePose = { ...pos, spacing:CLOSED_SPACING, rotation:pose?.rotation ?? -.18 };
-      if (grabAt(pos, mousePose.rotation)) {
+      const mousePose = { ...pos, spacing:CLOSED_SPACING, rotation:TOOL_ANGLE };
+      if (grabAt(mousePose)) {
         pose = mousePose; moveGrab();
       }
       lastSingle = pos;
@@ -354,7 +367,7 @@ export function mountDrawer(container, { pieces = [], onUpdate, onBack }) {
     if (!pointers.has(e.pointerId)) return;
     const pos = local(e); pointers.set(e.pointerId, pos);
     if (e.pointerType === 'mouse' && grab) {
-      pose = {...pos, spacing:CLOSED_SPACING, rotation:pose.rotation}; moveGrab();
+      pose = {...pos, spacing:CLOSED_SPACING, rotation:TOOL_ANGLE}; moveGrab();
     } else if (pointers.size === 2) pairDirty = true;
     else if (lastSingle) {
       panX -= (pos.x - lastSingle.x) / zoom; panY -= (pos.y-lastSingle.y)/zoom;

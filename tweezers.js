@@ -4,10 +4,10 @@ export const CLOSED_SPACING = 117;
 export const REST_SPACING = 154;
 export const MAX_SPACING = 189;
 export const FINGER_OFFSET = 156;
+export const TOOL_ANGLE = -Math.PI / 4;
+const diagonalOffset = FINGER_OFFSET * Math.SQRT1_2;
 const CLOSED_TOLERANCE = 5;
-const MIN_DIRECTION_SPACING = 11;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-const tau = 2*Math.PI;
 function softKnee(distance) {
   const d=Math.max(0,distance);
   return d-1.8*(1-Math.exp(-d/1.8));
@@ -28,52 +28,45 @@ export function gripForSpacing(spacing) {
   return clamp(contact+.027*tighter,0,1.75);
 }
 
-function availableReach(midX,midY,nx,ny,bounds) {
-  if(!bounds)return FINGER_OFFSET;
-  // Shorten along the normal at the border. Clamping x/y independently would
-  // rotate the tips away from the actual line joining the fingertips.
-  let reach=FINGER_OFFSET;
-  for(const [mid,normal,size] of [[midX,nx,bounds.width],[midY,ny,bounds.height]]){
-    if(normal>1e-8)reach=Math.min(reach,(size-mid)/normal);
-    if(normal< -1e-8)reach=Math.min(reach,-mid/normal);
+export function createClosureHaptics(vibrate = ms => globalThis.navigator?.vibrate?.(ms)) {
+  const lower = CLOSED_SPACING - CLOSED_TOLERANCE;
+  const upper = CLOSED_SPACING + CLOSED_TOLERANCE;
+  let latched = false, firstSample = true;
+  function reset() {
+    latched = false;
+    firstSample = true;
   }
-  return Math.max(0,reach);
+  function sample(spacing) {
+    if (!Number.isFinite(spacing)) return;
+    if (spacing >= upper + 8) latched = false;
+    if (!latched && spacing <= upper) {
+      latched = true;
+      // Initially overcompressed fingers have already passed closure. Latch
+      // them silently so opening back into the target band never gives a cue.
+      if (!firstSample || spacing >= lower) {
+        try { vibrate(12); } catch { /* Haptic output can be disabled by the host. */ }
+      }
+    }
+    firstSample = false;
+  }
+  return {sample, reset};
 }
 
 export function createToolGesture() {
-  let angle=0, orientation=1, hasDirection=false, nearCoincidence=false;
-  let openingOffset=null, retainedAngle=false;
-  function reset(previousAngle) {
-    retainedAngle=Number.isFinite(previousAngle);
-    angle=retainedAngle?previousAngle:0;
-    orientation=1; hasDirection=false; nearCoincidence=false; openingOffset=null;
-  }
-  // Both contacts are supplied in the same pointer-ID order for the entire gesture.
+  let openingOffset=null;
+  function reset() { openingOffset=null; }
   function pose(a,b,bounds) {
-    const dx=b.x-a.x,dy=b.y-a.y,rawSpacing=Math.hypot(dx,dy);
-    // Choosing the initial maximum as this grip's origin avoids dead travel
-    // after a very wide placement. Do not recalibrate on later normal pinches.
+    const rawSpacing=Math.hypot(b.x-a.x,b.y-a.y);
+    // Calibrate only when the initial finger spacing is wider than the spring.
     if(openingOffset===null)openingOffset=Math.max(0,rawSpacing-MAX_SPACING);
     const spacing=clamp(rawSpacing-openingOffset,0,MAX_SPACING);
-    if(rawSpacing<MIN_DIRECTION_SPACING)nearCoincidence=true;
-    else {
-      if(!hasDirection && !retainedAngle){
-        orientation=dx< -1e-8 || (Math.abs(dx)<=1e-8 && dy<0) ? -1:1;
-        angle=Math.atan2(orientation*dy,orientation*dx);
-      }else{
-        // A retained resting tool should not flip when the same pads return.
-        // At coincidence the pair has no axis; use the nearer branch on exit.
-        if((!hasDirection||nearCoincidence) && orientation*(dx*Math.cos(angle)+dy*Math.sin(angle))<0)orientation*=-1;
-        const raw=Math.atan2(orientation*dy,orientation*dx);
-        angle+=raw-angle-tau*Math.round((raw-angle)/tau);
-      }
-      hasDirection=true; nearCoincidence=false;
-    }
     const midX=(a.x+b.x)*.5,midY=(a.y+b.y)*.5;
-    const nx=Math.sin(angle),ny=-Math.cos(angle);
-    const reach=availableReach(midX,midY,nx,ny,bounds);
-    return {x:midX+nx*reach,y:midY+ny*reach,midX,midY,spacing,rawSpacing,reach,rotation:angle,
-            grip:gripForSpacing(spacing),contacts:orientation>0?[a,b]:[b,a]};
+    const x=bounds?clamp(midX,0,bounds.width):midX;
+    const y=bounds?clamp(midY,0,bounds.height):midY;
+    // Shorten equally on both axes near the left or top border, preserving 45°.
+    const offset=bounds?Math.min(diagonalOffset,x,y):diagonalOffset;
+    return {x:x-offset,y:y-offset,midX,midY,spacing,rawSpacing,reach:offset/Math.SQRT1_2,
+            rotation:TOOL_ANGLE,grip:gripForSpacing(spacing),contacts:[a,b]};
   }
   return {pose,reset};
 }
@@ -353,13 +346,12 @@ export function drawTweezers(ctx,pose) {
   if(!pose||!Number.isFinite(pose.x+pose.y))return;
   const rest=!!pose.atRest;
   const spacing=clamp(pose.spacing??CLOSED_SPACING,0,MAX_SPACING);
-  const angle=pose.rotation||0,reach=clamp(pose.reach??FINGER_OFFSET,0,FINGER_OFFSET);
+  const angle=TOOL_ANGLE,reach=clamp(pose.reach??FINGER_OFFSET,0,FINGER_OFFSET);
   const scale=clamp(pose.displayScale??1,.15,2.5);
   const density=clamp(Math.hypot(ctx.getTransform().a,ctx.getTransform().b)||1,1,1.75);
   let stamp=cachedTool.get(ctx);
   if(!stamp){stamp={};cachedTool.set(ctx,stamp);}
-  const key=[Math.round(spacing*9),Math.round(reach*9),Math.round(Math.sin(angle)*850),
-    Math.round(Math.cos(angle)*850),rest?1:0,scale,density].join('/');
+  const key=[Math.round(spacing*9),Math.round(reach*9),rest?1:0,scale,density].join('/');
   if(stamp.key!==key){
     stamp.bitmap?.close?.();stamp.bitmap=null;stamp.repeats=0;
     renderToolStamp(stamp,spacing,reach,angle,rest,scale,density);stamp.key=key;
@@ -380,7 +372,7 @@ export function drawTweezers(ctx,pose) {
     for(let i=0;i<2;i++){
       const side=i?1:-1, actual=pts[i], inclination=i?.67:.88;
       // The visible fingertip sits beside the steel while the wider pad covers
-      // its real contact coordinate. Both locations turn with the user's hand.
+      // its real contact coordinate on the fixed diagonal.
       const fingerX=side*Math.min(Math.abs(actual.x),metal+9);
       const along=Math.min(64,Math.abs(actual.x-fingerX)/Math.sin(inclination));
       const fingerY=actual.y-along*Math.cos(inclination);

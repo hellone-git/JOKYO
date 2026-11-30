@@ -138,17 +138,20 @@ const hangingArt=new WeakMap();
 const bounded=(n,lo,hi)=>Math.max(lo,Math.min(hi,n));
 const wrapped=angle=>Math.atan2(Math.sin(angle),Math.cos(angle));
 
-function croppedPiece(sprite,fragment,displayWidth) {
+function croppedPiece(sprite,fragment,displayWidth,anchor) {
   const triangles=fragment.triangles||[];
   const sw=sprite.width,sh=sprite.height,path=new Path2D();
-  let u0=1,v0=1,u1=0,v1=0,area=0,cx=0,cy=0;
+  const material=playMaterial?.bitmap===sprite?playMaterial.layers:prepareCrustRelief(sprite,true,fragment.stageId||1);
+  let u0=1,v0=1,u1=0,v1=0,area=0,cx=0,cy=0,weightedGauge=0;
   for(const t of triangles) {
     const a=typeof t[0]==='number'?t:t.flat();
     if(a.length!==6)continue;
     path.moveTo(a[0]*sw,a[1]*sh);path.lineTo(a[2]*sw,a[3]*sh);
     path.lineTo(a[4]*sw,a[5]*sh);path.closePath();
     const weight=Math.abs((a[2]-a[0])*(a[5]-a[1])-(a[4]-a[0])*(a[3]-a[1]));
-    cx+=weight*(a[0]+a[2]+a[4])/3;cy+=weight*(a[1]+a[3]+a[5])/3;area+=weight;
+    const u=(a[0]+a[2]+a[4])/3,v=(a[1]+a[3]+a[5])/3;
+    cx+=weight*u;cy+=weight*v;area+=weight;
+    weightedGauge+=weight*material.thicknessAt(u,v);
     u0=Math.min(u0,a[0],a[2],a[4]);u1=Math.max(u1,a[0],a[2],a[4]);
     v0=Math.min(v0,a[1],a[3],a[5]);v1=Math.max(v1,a[1],a[3],a[5]);
   }
@@ -157,7 +160,11 @@ function croppedPiece(sprite,fragment,displayWidth) {
   const pad=Math.ceil(depth*2.2+2);
   const x=Math.floor(u0*sw)-pad,y=Math.floor(v0*sh)-pad;
   const w=Math.ceil(u1*sw)-x+pad,h=Math.ceil(v1*sh)-y+pad;
-  const material=playMaterial?.bitmap===sprite?playMaterial.layers:prepareCrustRelief(sprite,true,fragment.stageId||1);
+  // A stiff plate still swings freely on the jaw, but bends much less under its
+  // own weight. Sample the actual torn area and the material at the pivot.
+  const gauge=(weightedGauge/area*.65+material.thicknessAt(anchor.u,anchor.v)*.35)
+    *crustDepthPx(sw,fragment.stageId)/(sw*.031);
+  const flex=1/(1+3*gauge**3);
   const crop=layer=>{
     const out=surface(w,h),ctx=out.getContext('2d');
     ctx.translate(-x,-y);ctx.clip(path);ctx.drawImage(layer,0,0);
@@ -178,7 +185,7 @@ function croppedPiece(sprite,fragment,displayWidth) {
   // once avoids reevaluating blur for each bent portion on every motion frame.
   sc.shadowColor='rgba(54,31,30,.85)';sc.shadowBlur=Math.max(2,depth*1.3);
   sc.shadowOffsetX=w*2;sc.drawImage(relief.lower,-w*2,0);
-  return {u:x/sw,v:y/sh,w:w/sw,h:h/sh,cx:cx/area,cy:cy/area,
+  return {u:x/sw,v:y/sh,w:w/sw,h:h/sh,cx:cx/area,cy:cy/area,flex,
     front:stacked(relief.top),back:stacked(back),shadow};
 }
 
@@ -189,7 +196,7 @@ export function drawHanging(ctx,sprite,rect,hanging,pose,now=performance.now(),t
   if(!sprite||!pose||!hanging?.fragment||!hanging.anchor)return false;
   let art=hangingArt.get(hanging.fragment);
   if(!art) {
-    art=croppedPiece(sprite,hanging.fragment,rect.w);
+    art=croppedPiece(sprite,hanging.fragment,rect.w,hanging.anchor);
     if(!art)return false;
     hangingArt.set(hanging.fragment,art);
   }
@@ -221,9 +228,10 @@ export function drawHanging(ctx,sprite,rect,hanging,pose,now=performance.now(),t
   const age=Math.max(0,(now-state.first)/1000);
   const fall=state.reduce?1:1-Math.exp(-age*4.8);
   const central=bounded(1-lever/(Math.max(1,span)*.35),0,1);
-  const backScale=1-fall*(.19+central*1.30);
-  const frontScale=1-fall*(.10+central*.11);
-  const extent=span*2.5+30, sideSag=fall*central*.67;
+  const bending=fall*art.flex;
+  const backScale=1-bending*(.19+central*1.10);
+  const frontScale=1-bending*(.10+central*.11);
+  const extent=span*2.5+30, sideSag=bending*central*.55;
   const bridge=hanging.transfer&&tones?hanging.transfer:null;
   const progress=bounded(age/(state.reduce?.20:.54),0,1);
   function drawBridge() {

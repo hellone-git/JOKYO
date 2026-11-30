@@ -14,10 +14,11 @@ const noise = (index, seed) => {
 const emptyMotion = () => ({fragments:[], advance:0, slip:0, stress:0});
 const keyFor = (a,b) => a < b ? a+','+b : b+','+a;
 const projectedY = node => node.y - node.z*HEIGHT_PROJECTION;
+const savedCoordinate = value => Number(value.toFixed(6)) || 0;
 const cross = (x1,y1,x2,y2) => x1*y2-y1*x2;
 
 export class PeelSheet {
-  constructor({mask, width, height, stiffness=1, toughness=1, seed=1}) {
+  constructor({mask, width, height, stiffness=1, toughness=1, seed=1, thicknessAt, gauges}) {
     if (!Number.isInteger(width) || !Number.isInteger(height) || width<1 || height<1 ||
         !mask || mask.length!==width*height) throw new Error('Invalid stage material mask');
     this.width=width;
@@ -30,6 +31,7 @@ export class PeelSheet {
     this.nodes=[]; this.triangles=[]; this.edges=[];
     this.held=null; this._mobile=[]; this._awake=false; this._quiet=0;
     this._buildMesh();
+    this._material(thicknessAt,gauges);
     this.total=this.triangles.length;
     this.remaining=this.total;
     this._syncAnchors();
@@ -42,14 +44,14 @@ export class PeelSheet {
       if(lookup.has(k)) return lookup.get(k);
       const index=this.nodes.length;
       const u=a/this.width, v=b/this.height;
-      this.nodes.push({id:index,u,v,x:u,y:v,z:0,attached:true,faces:[],links:[],mobile:false,
+      this.nodes.push({id:index,u,v,x:u,y:v,z:0,attached:true,faces:[],links:[],mobile:false,bendRatio:1,flexibility:1,
         ox:0,oy:0,oz:0,vx:0,vy:0,vz:0,screenVX:0,screenVY:0,previousX:u,previousY:v});
       lookup.set(k,index);
       return index;
     };
     const add=(i)=>{
       const id=this.triangles.length;
-      const triangle={i,active:true,bond:.68+.6*noise(id,this.seed+11),edges:[],u:0,v:0};
+      const triangle={i,active:true,adhesion:1,bond:.68+.6*noise(id,this.seed+11),edges:[],u:0,v:0};
       for(const n of i) {
         this.nodes[n].faces.push(id);
         triangle.u+=this.nodes[n].u/3; triangle.v+=this.nodes[n].v/3;
@@ -59,7 +61,7 @@ export class PeelSheet {
         let e=sides.get(edgeKey);
         if(e===undefined){
           e=this.edges.length; sides.set(edgeKey,e);
-          this.edges.push({a,b,f:id,g:-1,damage:0,broken:false,
+          this.edges.push({a,b,f:id,g:-1,damage:0,broken:false,materialStiffness:1,
             length:Math.hypot(this.nodes[a].u-this.nodes[b].u,this.nodes[a].v-this.nodes[b].v),
             strength:.7+.58*noise(e,this.seed+67)});
           this.nodes[a].links.push(e); this.nodes[b].links.push(e);
@@ -74,6 +76,77 @@ export class PeelSheet {
       if((x+y)%2===0){ add([a,b,c]); add([a,c,d]); }
       else{ add([a,b,d]); add([b,c,d]); }
     }
+  }
+
+  _material(thicknessAt,gauges) {
+    // Material UVs and face IDs never change when the sheet bends or is torn.
+    // Four interior samples avoid mistaking a sharp silhouette for a uniformly
+    // thin cell. Persist a compact, stage-local thickness for every face.
+    const fromSave=gauges?.length===this.triangles.length;
+    if(!fromSave && typeof thicknessAt!=='function')return;
+    this.gauges=new Uint8Array(this.triangles.length);
+    for(let id=0;id<this.triangles.length;id++){
+      const t=this.triangles[id];
+      let gauge;
+      if(fromSave)gauge=gauges[id];
+      else {
+        let sum=thicknessAt(t.u,t.v);
+        for(const i of t.i){
+          const n=this.nodes[i];sum+=thicknessAt(.58*n.u+.42*t.u,.58*n.v+.42*t.v);
+        }
+        gauge=Math.round(sum*32);
+      }
+      this.gauges[id]=clamp(Number.isFinite(gauge)?gauge:106,0,255);
+      const hard=ease((this.gauges[id]/128-.30)/.97);
+      t.hardness=hard;t.adhesion=.84+.33*hard;
+      t.bond=.90+.20*noise(id,this.seed+11);
+    }
+    for(const n of this.nodes){
+      const hard=n.faces.reduce((sum,i)=>sum+this.triangles[i].hardness,0)/n.faces.length;
+      n.bendRatio=.72+.66*hard;
+      n.flexibility=1/(.82+.45*hard);
+    }
+    for(let i=0;i<this.edges.length;i++){
+      const e=this.edges[i],a=this.triangles[e.f],b=e.g>=0?this.triangles[e.g]:a;
+      const hard=(a.hardness+b.hardness)*.5;
+      e.materialStiffness=.82+.42*hard;
+      // A thin transition between adjacent plates is an easier fracture path.
+      e.strength=(.90+.24*noise(i,this.seed+67))*(.84+.35*hard-.12*Math.abs(a.hardness-b.hardness));
+    }
+    this._bindPlates();
+  }
+
+  _bindPlates() {
+    // Only neighboring thick areas form small coherent scales. They share
+    // peel load until the substrate yields; valleys keep their own adhesion.
+    const ts=this.triangles;
+    const ranked=Array.from(ts.keys()).sort((a,b)=>ts[b].hardness-ts[a].hardness);
+    for(const first of ranked){
+      if(ts[first].plate || ts[first].hardness<.52)continue;
+      const plate=[first];ts[first].plate=plate;
+      const capacity=ts[first].hardness>.77?4:3;
+      for(let at=0;at<plate.length && plate.length<capacity;at++){
+        for(const id of ts[plate[at]].edges){
+          const edge=this.edges[id],f=edge.f===plate[at]?edge.g:edge.f;
+          if(f<0 || ts[f].plate || ts[f].hardness<.49 || ts[first].hardness-ts[f].hardness>.22)continue;
+          plate.push(f);ts[f].plate=plate;
+          if(plate.length===capacity)break;
+        }
+      }
+    }
+  }
+
+  _loadedPlate(first,h,reach) {
+    const face=this.triangles[first],plate=face.plate;
+    if(!plate || plate.length<2 || h.attachedCount<=Math.max(4,.045*h.faces.length))return null;
+    const local=[first];
+    for(let at=0;at<local.length;at++)for(const id of this.triangles[local[at]].edges){
+      const edge=this.edges[id],f=edge.f===local[at]?edge.g:edge.f;
+      if(f<0 || edge.broken || local.includes(f))continue;
+      const t=this.triangles[f];
+      if(t.plate===plate && t.active && t.bond>0 && h.peelReach[f]<=reach+.64/Math.max(this.width,this.height))local.push(f);
+    }
+    return local.length>1?local:null;
   }
 
   get done() { return !this.remaining; }
@@ -161,7 +234,7 @@ export class PeelSheet {
   grab(u,v) {
     if(!Number.isFinite(u) || !Number.isFinite(v) || this.done)return false;
     if(this.held)this.release();
-    let face=-1, weights=null, nearest=Infinity;
+    let face=-1, weights=null, nearest=Infinity, top=-Infinity;
     for(let f=0;f<this.triangles.length;f++){
       const t=this.triangles[f]; if(!t.active)continue;
       const [a,b,c]=t.i.map(i=>this.nodes[i]);
@@ -171,9 +244,12 @@ export class PeelSheet {
       if(Math.abs(den)>1e-9){
         const wb=cross(px,py,cx,cy)/den, wc=cross(bx,by,px,py)/den, wa=1-wb-wc;
         if(wa>=-.0001 && wb>=-.0001 && wc>=-.0001) {
-          face=f; weights=[wa,wb,wc]; nearest=0; break;
+          const height=wa*a.z+wb*b.z+wc*c.z;
+          if(height>top){face=f;weights=[wa,wb,wc];top=height;nearest=0;}
+          continue;
         }
       }
+      if(nearest===0)continue;
       // An edge tolerance also keeps thin and isolated triangle chips pickable.
       for(let j=0;j<3;j++){
         const p=this.nodes[t.i[j]], q=this.nodes[t.i[(j+1)%3]];
@@ -190,15 +266,19 @@ export class PeelSheet {
       driftX:0,driftY:0,pullX:0,pullY:0,frontX:0,frontY:0,referenceX:0,referenceY:0,totalTravel:0,slip:0,inX:0,inY:0};
     t.i.forEach((n,k)=>{h.baseU+=this.nodes[n].u*weights[k];h.baseV+=this.nodes[n].v*weights[k];});
     this.held=h;
-    const point=this.contact;
-    h.firstU=point.u; h.firstV=point.v;
     this._refreshDomain(); this._updateMobile();
+    // Regripping a folded sheet starts in its visible pose, including the
+    // residual displacement from gravity, rather than its flat texture UVs.
+    for(const i of h.nodes){
+      const n=this.nodes[i];n.grabX=n.x;n.grabY=n.y;n.grabZ=n.z;
+    }
     return true;
   }
 
   _sortPeel(h, dx,dy) {
     const cell=1/Math.max(this.width,this.height);
     const t=this.triangles;
+    if(this.gauges && !h.peelReach)h.peelReach=new Float32Array(t.length);
     const scored=h.faces.filter(f=>t[f].bond>0).map(f=>{
       const du=t[f].u-h.baseU, dv=t[f].v-h.baseV;
       const along=du*dx+dv*dy, across=du*dy-dv*dx;
@@ -207,6 +287,7 @@ export class PeelSheet {
       const direct=Math.hypot(along*(along<0?1.38:1),across*.76);
       const detour=Math.max(0,h.dist[f]*cell*.70-Math.hypot(du,dv));
       const reach=direct+detour*.30+cell*.20*noise(f,this.seed+149);
+      if(h.peelReach)h.peelReach[f]=reach;
       return {f,reach};
     });
     scored.sort((a,b)=>a.reach-b.reach);
@@ -225,6 +306,7 @@ export class PeelSheet {
       const candidate=h.order[h.orderAt];
       if(candidate.reach>reach)break;
       const face=this.triangles[candidate.f];
+      if(face.bond<=0){h.orderAt++;continue;}
       // The final strip stays anchored as the supporting area narrows. This
       // resistance follows persisted skin bonds and survives lifting/regripping.
       const finish=1-ease(h.attachedCount/(.24*h.faces.length));
@@ -232,9 +314,23 @@ export class PeelSheet {
       // require a perceptible pull, even when regripping directly on that bond.
       const lastAnchorWork=.045*h.frontWork/Math.max(1,h.attachedCount);
       const resistance=1+finish*(2.6+lastAnchorWork);
-      const work=Math.min(face.bond,energy/resistance);
-      face.bond-=work; energy-=work*resistance;
-      if(face.bond<=1e-8){face.bond=0; freed++; h.attachedCount--; h.orderAt++;}
+      const plate=face.plate?this._loadedPlate(candidate.f,h,reach):null;
+      if(plate){
+        // Accumulate work as residual bond strength on the actual faces. No
+        // hidden grip-local reservoir can be reset or duplicated by regripping.
+        let cost=0;
+        for(const id of plate){const t=this.triangles[id];cost+=t.bond*t.adhesion;}
+        cost*=resistance;
+        const fraction=Math.min(1,energy/cost);
+        for(const id of plate)this.triangles[id].bond*=1-fraction;
+        energy=Math.max(0,energy-cost);
+        if(fraction===1){freed+=plate.length;h.attachedCount-=plate.length;h.orderAt++;}
+      }else{
+        const effort=resistance*face.adhesion;
+        const work=Math.min(face.bond,energy/effort);
+        face.bond-=work;energy-=work*effort;
+        if(face.bond<=1e-8){face.bond=0;freed++;h.attachedCount--;h.orderAt++;}
+      }
     }
     return freed;
   }
@@ -252,9 +348,11 @@ export class PeelSheet {
       const u=t.u-cx,v=t.v-cy;
       const along=(u*dx+v*dy)/(radius*(1+.20*shear));
       const across=(u*dy-v*dx)/(radius*.78);
-      const contour=1+.11*Math.sin(5*Math.atan2(across,along)+this.seed);
+      const contour=(1+.11*Math.sin(5*Math.atan2(across,along)+this.seed))*(this.gauges ? .90+.19*t.hardness : 1);
       return Math.hypot(along,across)/contour;
     };
+    const crackTips=[];
+    const stroke=this._fractureStep=(this._fractureStep||0)+1;
     let changed=false;
     for(const id of h.edges){
       const e=this.edges[id];
@@ -271,8 +369,20 @@ export class PeelSheet {
       const n=this.nodes[e.a],m=this.nodes[e.b];
       const actual=Math.hypot(n.x-m.x,n.y-m.y,n.z-m.z);
       const strain=clamp(actual/e.length-1,0,.65);
+      e.stressedAt=stroke;
       e.damage+=travel*load*traction*(10+3*strain)/(e.strength*this.toughness);
-      if(e.damage>=1){e.damage=1; e.broken=true; changed=true;}
+      if(e.damage>=1){e.damage=1; e.broken=true;changed=true;if(this.gauges)crackTips.push(e);}
+    }
+    // A just-opened crack releases a little stored strain into its loaded
+    // neighbors. Bound this to a single edge ring per pull sample.
+    for(const tip of crackTips){
+      for(const node of [this.nodes[tip.a],this.nodes[tip.b]])for(const id of node.links){
+        const next=this.edges[id];
+        if(next.broken || next.stressedAt!==stroke || next.damage<.74)continue;
+        next.stressedAt=0;
+        next.damage=Math.min(1,next.damage+.105*tip.materialStiffness/next.strength);
+        if(next.damage===1)next.broken=true;
+      }
     }
     return changed;
   }
@@ -319,88 +429,136 @@ export class PeelSheet {
     return fragments;
   }
 
+  // Each unbroken material edge bounds the new vertex position to a sphere
+  // about its neighbor. Intersecting a proposed step with all of those spheres
+  // keeps the entire visible 3D triangle valid, even on a coarse input event.
+  _stepVertex(n,dx,dy,dz){
+    if(dx*dx+dy*dy+dz*dz<1e-16)return;
+    // A taut fiber can still rotate about its support. Project onto the
+    // sphere before limiting the full step, retaining that tangential motion.
+    for(const id of n.links){
+      const e=this.edges[id];
+      if(e.broken||(!this.triangles[e.f].active&&(e.g<0||!this.triangles[e.g].active)))continue;
+      const m=this.nodes[e.a===n.id?e.b:e.a];
+      const x=n.x-m.x,y=n.y-m.y,z=n.z-m.z;
+      const px=x+dx,py=y+dy,pz=z+dz,l2=px*px+py*py+pz*pz;
+      const limit=e.length*(1+.064/(e.materialStiffness||1));
+      const radius2=Math.max(limit*limit,x*x+y*y+z*z);
+      if(l2>radius2){
+        const scale=Math.sqrt(radius2/l2);dx=px*scale-x;dy=py*scale-y;dz=pz*scale-z;
+      }
+    }
+    const step2=dx*dx+dy*dy+dz*dz;
+    if(step2<1e-16)return;
+    let part=1;
+    for(const id of n.links){
+      const e=this.edges[id];
+      if(e.broken||(!this.triangles[e.f].active&&(e.g<0||!this.triangles[e.g].active)))continue;
+      const m=this.nodes[e.a===n.id?e.b:e.a];
+      const x=n.x-m.x,y=n.y-m.y,z=n.z-m.z,dd=x*x+y*y+z*z;
+      const limit=e.length*(1+.064/(e.materialStiffness||1));
+      // Old saves may already exceed the new bound. Always permit movement
+      // back toward valid geometry and never add to a legacy over-extension.
+      const room=Math.max(0,limit*limit-dd),dot=x*dx+y*dy+z*dz;
+      if(part*(2*dot+part*step2)>room){
+        const disc=Math.sqrt(dot*dot+step2*room);
+        part=Math.min(part,dot>0?room/(disc+dot):(-dot+disc)/step2);
+      }
+    }
+    n.x+=dx*part;n.y+=dy*part;n.z+=dz*part;
+  }
+
   _deform(h,grip) {
-    let zPull=clamp(Math.hypot(h.pullX,h.pullY)*.64,0,.24);
-    const coupling=ease((grip-.64)/.34);
-    zPull*=coupling;
-    const px=h.firstU+h.driftX*coupling, py=h.firstV+h.driftY*coupling+HEIGHT_PROJECTION*zPull;
-    const points=this.triangles[h.face].i;
-    // The static solve follows the moving grip. Preserve the independent
-    // displacement from the dynamic mass/spring layer as this guide changes.
-    for(const i of h.nodes){
-      const n=this.nodes[i];
-      if(n.mobile){
-        n.x-=n.ox; n.y-=n.oy; n.z-=n.oz;
-        n.guideX=n.x; n.guideY=n.y; n.guideZ=n.z;
-      }
+    const pull=Math.hypot(h.pullX,h.pullY), coupling=ease((grip-.64)/.34);
+    const ux=h.pullX/(pull||1),uy=h.pullY/(pull||1);
+    const lift=Math.min(.25,pull*.65)*coupling,fold=ease(pull/.32);
+    const cell=1/Math.max(this.width,this.height),jaw=this.triangles[h.face].i;
+    for(const id of h.nodes){
+      const n=this.nodes[id];
+      if(n.attached)continue;
+      const du=n.u-h.baseU,dv=n.v-h.baseV;
+      const near=1-ease(Math.hypot(du,dv)/.22),flex=n.flexibility||1;
+      const carry=jaw.includes(id)?1:ease(n.toSkin/Math.max(1.7,(4.5-1.5*near)/flex));
+      // A bent dry flap shortens in projection. It can rise, rotate and sag
+      // without scaling its original material triangle.
+      const shorten=.27*fold*(du*ux+dv*uy)*(1-near);
+      const z=lift*carry*(.68+.32*near)+.034*fold*Math.sin(Math.PI*carry);
+      n.targetX=n.grabX+carry*(h.driftX*coupling-shorten*ux);
+      n.targetY=n.grabY+carry*(h.driftY*coupling-shorten*uy)+HEIGHT_PROJECTION*z;
+      n.targetZ=n.grabZ+z;
     }
-    // A dry chip transmits the grip over a patch, not through one infinitely
-    // elastic triangle. Carry the freed sheet with the jaws while preserving
-    // its transverse breadth. The connected distance to the remaining skin
-    // determines a continuous hinge: points at the seam stay put and the
-    // material farther from it follows the grip as a stiffer lamina.
-    const pull=Math.hypot(h.pullX,h.pullY),ux=h.pullX/(pull||1),uy=h.pullY/(pull||1);
-    const liftBlend=ease(pull/.36);
-    for(const i of h.nodes){
-      const n=this.nodes[i]; if(!n.mobile)continue;
-      const du=n.u-h.baseU,dv=n.v-h.baseV,along=du*ux+dv*uy;
-      const distanceGrip=Math.hypot(du,dv);
-      const gripZone=1-ease(distanceGrip/.19);
-      const span=Math.max(1.6,4.5-1.45*gripZone);
-      const follow=ease(n.toSkin/span);
-      const shortening=.20*along*liftBlend;
-      const tx=n.u+follow*(px-h.baseU-shortening*ux);
-      const ty=n.v+follow*(py-h.baseV-HEIGHT_PROJECTION*zPull-shortening*uy);
-      const arch=zPull*follow*(.66+.34*gripZone)+.045*liftBlend*Math.sin(Math.PI*follow);
-      n.x+=(tx-n.x)*.78; n.y+=(ty+HEIGHT_PROJECTION*arch-n.y)*.78;
-      n.z+=(arch-n.z)*.75;
-    }
-    // Short position-based iterations solve intact, three-dimensional length
-    // constraints, the compliant skin foundation, and the moving grip patch.
-    for(let it=0;it<3;it++){
-      for(const i of h.nodes){
-        const n=this.nodes[i];
-        if(n.attached){
-          if(!points.includes(i)){n.x=n.u;n.y=n.v;n.z=0;}
-          else {n.x+=(n.u-n.x)*.43;n.y+=(n.v-n.y)*.43;n.z*=.53;}
-        } else if(n.z<0)n.z=0;
+    // Alternating the sweep moves neighboring material together. The final
+    // update of every vertex, including the three at the jaws, obeys exactly
+    // the same length bound. Only a real peel can make additional reach.
+    for(let pass=0;pass<4;pass++){
+      for(let k=0;k<h.nodes.length;k++){
+        const i=h.nodes[pass%2?k:h.nodes.length-1-k],n=this.nodes[i];
+        if(n.attached)continue;
+        let rx=0,ry=0,rz=0,links=0;
+        for(const ei of n.links){
+          const e=this.edges[ei];
+          if(e.broken||(!this.triangles[e.f].active&&(e.g<0||!this.triangles[e.g].active)))continue;
+          const m=this.nodes[e.a===i?e.b:e.a],x=m.x-n.x,y=m.y-n.y,z=m.z-n.z;
+          const len=Math.sqrt(x*x+y*y+z*z);
+          if(len<1e-9)continue;
+          const restore=(len-e.length)/len;
+          rx+=restore*x;ry+=restore*y;rz+=restore*z;links++;
+        }
+        const pullWeight=jaw.includes(i)?.67:.24;
+        let dx=(n.targetX-n.x)*pullWeight,dy=(n.targetY-n.y)*pullWeight,dz=(n.targetZ-n.z)*pullWeight;
+        const length=Math.sqrt(dx*dx+dy*dy+dz*dz);
+        const maxStep=cell*.42;
+        if(length>maxStep){dx*=maxStep/length;dy*=maxStep/length;dz*=maxStep/length;}
+        const relax=.82*ease(pull/.040)/(links||1);
+        dx+=rx*relax;dy+=ry*relax;dz=Math.max(-n.z,dz+rz*relax);
+        this._stepVertex(n,dx,dy,dz);
       }
-      for(const id of h.edges){
-        const e=this.edges[id]; if(e.broken)continue;
-        const a=this.nodes[e.a],b=this.nodes[e.b];
-        const dx=b.x-a.x,dy=b.y-a.y,dz=b.z-a.z;
-        const len=Math.hypot(dx,dy,dz);
-        if(len<1e-7)continue;
-        const wa=a.attached?(points.includes(e.a)?.15:0):1;
-        const wb=b.attached?(points.includes(e.b)?.15:0):1;
-        if(!wa && !wb)continue;
-        const corr=.69*(len-e.length)/(len*(wa+wb));
-        a.x+=dx*corr*wa; a.y+=dy*corr*wa; a.z+=dz*corr*wa;
-        b.x-=dx*corr*wb; b.y-=dy*corr*wb; b.z-=dz*corr*wb;
-      }
-      let sx=0,sy=0,sz=0;
-      points.forEach((n,k)=>{const p=this.nodes[n],w=h.weights[k]; sx+=p.x*w;sy+=p.y*w;sz+=p.z*w;});
-      points.forEach((i,k)=>{
-        const n=this.nodes[i], factor=(.62+.34*h.weights[k])*coupling;
-        n.x+=(px-sx)*factor; n.y+=(py-sy)*factor; n.z+=(zPull-sz)*factor;
-      });
-    }
-    for(const i of h.nodes){
-      const n=this.nodes[i]; if(!n.mobile)continue;
-      // The free mass lags a moving support. Keeping part of the jump as
-      // relative displacement avoids snapping the flap into its new shape.
-      n.ox=clamp(n.ox-(n.x-n.guideX)*.44,-.7,.7);
-      n.oy=clamp(n.oy-(n.y-n.guideY)*.44,-.7,.7);
-      n.oz=Math.max(-n.z,clamp(n.oz-(n.z-n.guideZ)*.44,-.5,.5));
-      n.x+=n.ox; n.y+=n.oy; n.z+=n.oz;
     }
     this._awake=this._mobile.length>0; this._quiet=0;
   }
 
+  _overstretched(){
+    return this.edges.some(e=>{
+      if(e.broken||(!this.triangles[e.f].active&&(e.g<0||!this.triangles[e.g].active)))return false;
+      const a=this.nodes[e.a],b=this.nodes[e.b],limit=e.length*(1.003+.064/(e.materialStiffness||1));
+      return (a.x-b.x)**2+(a.y-b.y)**2+(a.z-b.z)**2>limit*limit;
+    });
+  }
+
+  _recoverStrain(dt){
+    // Older saves may contain severely stretched faces. Keep the saved image
+    // on load and relax only violated links at a bounded visible speed.
+    for(const n of this.nodes){n.rx=n.x;n.ry=n.y;n.rz=n.z;}
+    for(let pass=0;pass<7;pass++){
+      for(let i=0;i<this.edges.length;i++){
+        const e=this.edges[pass%2?i:this.edges.length-1-i];
+        if(e.broken||(!this.triangles[e.f].active&&(e.g<0||!this.triangles[e.g].active)))continue;
+        const a=this.nodes[e.a],b=this.nodes[e.b],wa=a.attached?0:1,wb=b.attached?0:1;
+        if(!(wa+wb))continue;
+        const dx=b.rx-a.rx,dy=b.ry-a.ry,dz=b.rz-a.rz;
+        const len2=dx*dx+dy*dy+dz*dz,limit=e.length*(1+.059/(e.materialStiffness||1));
+        if(len2<=limit*limit)continue;
+        const corr=(1-limit/Math.sqrt(len2))/(wa+wb);
+        a.rx+=dx*corr*wa;a.ry+=dy*corr*wa;a.rz+=dz*corr*wa;
+        b.rx-=dx*corr*wb;b.ry-=dy*corr*wb;b.rz-=dz*corr*wb;
+      }
+    }
+    let largest=0;
+    for(const n of this.nodes)largest=Math.max(largest,Math.hypot(n.rx-n.x,n.ry-n.y,n.rz-n.z));
+    const part=Math.min(1,dt*1.15/(largest||1));
+    for(const n of this.nodes){
+      const dx=(n.rx-n.x)*part,dy=(n.ry-n.y)*part,dz=(n.rz-n.z)*part;
+      n.x+=dx;n.y+=dy;n.z+=dz;
+      if(this.held&&n.grabX!==undefined){n.grabX+=dx;n.grabY+=dy;n.grabZ+=dz;}
+    }
+    this._repairing=this._overstretched();
+  }
+
   tick(dtSeconds=1/60) {
-    if(!this._awake || !Number.isFinite(dtSeconds))return false;
+    if((!this._awake&&!this._repairing)||!Number.isFinite(dtSeconds))return false;
     const elapsed=clamp(dtSeconds,0,.05);
     if(elapsed<=0)return true;
+    if(this._repairing)this._recoverStrain(elapsed);
     const steps=Math.ceil(elapsed*120),dt=elapsed/steps;
     // Elastic bending resists deflection away from the grip-supported shape.
     // Intact neighbors couple the deflections, transmitting load to the
@@ -415,23 +573,25 @@ export class PeelSheet {
           const e=this.edges[ei];
           if(e.broken || (!this.triangles[e.f].active && (e.g<0 || !this.triangles[e.g].active)))continue;
           const m=this.nodes[e.a]===n?this.nodes[e.b]:this.nodes[e.a];
-          dx+=m.ox-n.ox; dy+=m.oy-n.oy; dz+=m.oz-n.oz;links++;
+          dx+=(m.ox-n.ox)*e.materialStiffness; dy+=(m.oy-n.oy)*e.materialStiffness; dz+=(m.oz-n.oz)*e.materialStiffness;links++;
         }
-        const coupling=shear/(links||1),guideZ=n.z-n.oz;
+        const coupling=shear/(links||1),guideZ=n.z-n.oz,localBend=bend*n.bendRatio;
         // Gravity projects down the screen and towards the body. A flap lying
         // on the skin experiences friction; suspended material has full weight.
         const airborne=clamp(Math.max(guideZ,n.z)*13,0,1);
         const mobility=this.held ? .40+.60*airborne : .06+.94*airborne;
         const gravityY=6.4*mobility;
-        n.vx+=(coupling*dx-bend*n.ox-drag*n.vx)*dt;
-        n.vy+=(coupling*dy-bend*n.oy-drag*n.vy+gravityY)*dt;
-        n.vz+=(coupling*dz-bend*n.oz-drag*n.vz-2.5)*dt;
+        n.vx+=(coupling*dx-localBend*n.ox-drag*n.vx)*dt;
+        n.vy+=(coupling*dy-localBend*n.oy-drag*n.vy+gravityY)*dt;
+        n.vz+=(coupling*dz-localBend*n.oz-drag*n.vz-2.5)*dt;
       }
       speed=0;
       for(const n of loose){
         const dx=n.vx*dt,dy=n.vy*dt,dz=Math.max(-n.z,n.vz*dt);
-        n.ox+=dx;n.oy+=dy;n.oz+=dz;
-        n.x+=dx;n.y+=dy;n.z+=dz;
+        const x=n.x,y=n.y,z=n.z;
+        this._stepVertex(n,dx,dy,dz);
+        n.ox+=n.x-x;n.oy+=n.y-y;n.oz+=n.z-z;
+        n.vx=(n.x-x)/dt;n.vy=(n.y-y)/dt;n.vz=(n.z-z)/dt;
         if(n.z<=1e-9 && n.vz<0)n.vz=0;
         speed=Math.max(speed,Math.abs(n.vx),Math.abs(n.vy),Math.abs(n.vz));
       }
@@ -446,7 +606,7 @@ export class PeelSheet {
       this._awake=false;
       for(const n of loose)n.vx=n.vy=n.vz=n.screenVX=n.screenVY=0;
     }
-    return this._awake;
+    return this._awake||this._repairing;
   }
 
   move(u,v,grip=1,transport) {
@@ -541,20 +701,21 @@ export class PeelSheet {
 
   serialize() {
     return {v:1,width:this.width,height:this.height,mask:Array.from(this.mask),
+      ...(this.gauges?{gauges:Array.from(this.gauges)}:{}),
       stiffness:this.stiffness,toughness:this.toughness,seed:this.seed, heldWhenSaved:!!this.held,
       bonds:this.triangles.map(t=>t.active?t.bond:-1),
       seams:this.edges.flatMap((e,i)=>e.damage>0?[[i,e.damage]]:[]),
       motion:this._mobile.flatMap(n=>Math.max(Math.abs(n.ox),Math.abs(n.oy),Math.abs(n.oz),
         Math.abs(n.vx),Math.abs(n.vy),Math.abs(n.vz))>.0001?
-        [[n.id,+n.ox.toFixed(6),+n.oy.toFixed(6),+n.oz.toFixed(6),
-          +n.vx.toFixed(6),+n.vy.toFixed(6),+n.vz.toFixed(6)]]:[]),
+        [[n.id,savedCoordinate(n.ox),savedCoordinate(n.oy),savedCoordinate(n.oz),
+          savedCoordinate(n.vx),savedCoordinate(n.vy),savedCoordinate(n.vz)]]:[]),
       positions:this.nodes.flatMap((n,i)=>Math.abs(n.x-n.u)+Math.abs(n.y-n.v)+Math.abs(n.z)>.0001?
-        [[i,+n.x.toFixed(6),+n.y.toFixed(6),+n.z.toFixed(6)]]:[])};
+        [[i,savedCoordinate(n.x),savedCoordinate(n.y),savedCoordinate(n.z)]]:[])};
   }
 
-  static restore(saved) {
+  static restore(saved,thicknessAt) {
     if(!saved || saved.v!==1)throw new Error('Unsupported saved sheet');
-    const sheet=new PeelSheet(saved);
+    const sheet=new PeelSheet({...saved,thicknessAt});
     if(saved.bonds.length!==sheet.triangles.length)throw new Error('Corrupt stage geometry');
     sheet.remaining=0;
     saved.bonds.forEach((b,i)=>{
@@ -574,6 +735,7 @@ export class PeelSheet {
     }
     for(const n of sheet.nodes){n.previousX=n.x;n.previousY=projectedY(n);}
     if(saved.heldWhenSaved)sheet._settle();
+    sheet._repairing=sheet._overstretched();
     return sheet;
   }
 }
