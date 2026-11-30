@@ -297,13 +297,30 @@ export function mountDrawer(container, { pieces = [], onUpdate, onBack }) {
     }
     overBin = false; bin.classList.remove('is-hover');
   }
-  function twoFingerPose() {
-    if (pointers.size !== 2) return;
+  function pairPose() {
     const [a,b] = pointers.values();
-    pose = toolGesture.pose(a, b, {width, height});
+    return toolGesture.pose(a,b,{width,height});
+  }
+  function startPair() {
+    const previous = pose?.contacts;
+    const [a,b] = pointers.values();
+    // The two pointer IDs can come back in either order. Regripping the same
+    // handles should put the tips on the same side after a half-turn.
+    const near = (p, q) => Math.hypot(p.x-q.x,p.y-q.y) <= 42;
+    const sameHandles = previous && (
+      (near(a,previous[0]) && near(b,previous[1])) ||
+      (near(b,previous[0]) && near(a,previous[1]))
+    );
+    toolGesture.reset(sameHandles ? pose.rotation : undefined);
+    seeking = true;
+    lastSingle = null;
+    twoFingerPose();
+  }
+  function twoFingerPose(canPickUp = true) {
+    pose = pairPose();
     const grip = pose.grip;
     if (grab && grip < .52) { moveGrab(); place(true); seeking = false; }
-    if (!grab && grip >= .83 && seeking) grabAt(pose, pose.rotation);
+    if (canPickUp && !grab && grip >= .83 && seeking) grabAt(pose, pose.rotation);
     if (grip < .52) seeking = true;
     moveGrab();
   }
@@ -314,13 +331,13 @@ export function mountDrawer(container, { pieces = [], onUpdate, onBack }) {
     pointers.set(e.pointerId, pos);
     try { canvas.setPointerCapture(e.pointerId); } catch {}
     if (e.pointerType === 'mouse') {
-      const mousePose = { ...pos, spacing:CLOSED_SPACING, rotation:-.18 };
+      const mousePose = { ...pos, spacing:CLOSED_SPACING, rotation:pose?.rotation ?? -.18 };
       if (grabAt(pos, mousePose.rotation)) {
         pose = mousePose; moveGrab();
       }
       lastSingle = pos;
     } else if (pointers.size === 2) {
-      toolGesture.reset(); lastSingle = null; seeking = true; twoFingerPose();
+      startPair();
     } else lastSingle = pos;
     defer();
   }
@@ -328,7 +345,7 @@ export function mountDrawer(container, { pieces = [], onUpdate, onBack }) {
     if (!pointers.has(e.pointerId)) return;
     const pos = local(e); pointers.set(e.pointerId, pos);
     if (e.pointerType === 'mouse' && grab) {
-      pose = {...pos, spacing:CLOSED_SPACING, rotation:-.18}; moveGrab();
+      pose = {...pos, spacing:CLOSED_SPACING, rotation:pose.rotation}; moveGrab();
     } else if (pointers.size === 2) pairDirty = true;
     else if (lastSingle) {
       panX -= (pos.x - lastSingle.x) / zoom; panY -= (pos.y-lastSingle.y)/zoom;
@@ -338,16 +355,37 @@ export function mountDrawer(container, { pieces = [], onUpdate, onBack }) {
   }
   function up(e, deliberate) {
     if (!pointers.has(e.pointerId)) return;
-    if (deliberate && grab) {
+    if (pointers.size === 2) {
+      if (deliberate) {
+        // Apply the last physical sample, including the final two-finger frame
+        // that may still be waiting for requestAnimationFrame when a finger lifts.
+        pointers.set(e.pointerId, local(e));
+        twoFingerPose(false);
+      } else if (pairDirty) {
+        pose = pairPose();
+      }
+    } else if (e.pointerType === 'mouse' && grab && deliberate) {
       move(e);
-      if (pointers.size === 2) twoFingerPose();
     }
-    pairDirty = false; place(deliberate); pointers.delete(e.pointerId); toolGesture.reset(); pose = null;
+    pairDirty = false;
+    place(deliberate);
+    pointers.delete(e.pointerId);
+    toolGesture.reset();
+    // Keep the last tip, rotation, opening and real handle contacts on screen.
+    // Lifting the remaining single finger is not another tool movement.
     lastSingle = pointers.size === 1 ? pointers.values().next().value : null;
-    seeking = true; defer();
+    seeking = true;
+    defer();
   }
   function cancelGesture() {
-    place(false); pointers.clear(); toolGesture.reset(); pairDirty = false; lastSingle = null; pose = null; seeking = true; defer();
+    if (pairDirty && pointers.size === 2) pose = pairPose();
+    place(false);
+    pointers.clear();
+    toolGesture.reset();
+    pairDirty = false;
+    lastSingle = null;
+    seeking = true;
+    defer();
   }
   function setZoom(step) {
     if (pointers.size) return;
