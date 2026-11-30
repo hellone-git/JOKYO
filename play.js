@@ -449,14 +449,21 @@ export function captureDrape(sheet, fragment, drape, grip, rect, releasePull=nul
   };
 }
 
-export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onDemoEnd,onError,zoomInput}) {
+export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onDemoEnd,onGuideClosed,onError,zoomInput}) {
   const ctx=canvas.getContext('2d',{alpha:false});
   const points=new Map(), gesture=createToolGesture();
   let viewW=1,viewH=1,dpr=1,alive=true,frame=0,sheet=null,base=null,sprite=null,tones=null;
   let healedSkin=null, hanging=null, motionPendingSave=false;
   const falling=[];
   let camera=1,pose=null,holding=false,caught=false,slipGate=false;
-  let pair=null;
+  let pair=null, merged=null;
+  // Some touchscreens report two close fingertips as one moving contact.
+  const mergeRadius=38;
+  function pairPose(){
+    const a=points.get(pair[0]);
+    const b=merged?{x:a.x+merged.dx,y:a.y+merged.dy}:points.get(pair[1]);
+    return gesture.pose(a,b,{width:viewW,height:viewH});
+  }
   let mouse=false,mouseSpacing=CLOSED_SPACING,completeCalled=Boolean(saved?.done),loadError=false,initialTime=0,demoStarted=false;
   let lastRender=0,demoDone=false,lastCommit=0,pendingTouch=false;
   let panX=0,panY=0,viewLeft=0,viewTop=0;
@@ -552,7 +559,7 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
     // captured IDs and mesh grip. Changing the coordinate system does no work.
     for(const point of points.values()){point.x+=shiftX;point.y+=shiftY;}
     if(pair){
-      pose=gesture.pose(points.get(pair[0]),points.get(pair[1]),{width:viewW,height:viewH});
+      pose=pairPose();
       pose.x=clamp(pose.x,0,viewW);pose.y=clamp(pose.y,0,viewH);
     }else if(pose){
       pose.x=clamp(mouse?pose.x+shiftX:pose.x*viewW/oldW,0,viewW);
@@ -719,8 +726,7 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
   }
   function touchPose(){
     if(!pair)return;
-    const a=points.get(pair[0]),b=points.get(pair[1]);
-    act(gesture.pose(a,b,{width:viewW,height:viewH}));
+    act(pairPose());
   }
   function mousePose(p){return {...p,rotation:TOOL_ANGLE,
                                   spacing:mouseSpacing,grip:gripForSpacing(mouseSpacing)};}
@@ -736,7 +742,9 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
       if(mouse||points.has(e.pointerId))return;
       points.set(e.pointerId,p);
       if(points.size===2){
-        pair=Array.from(points.keys());gesture.reset();
+        pair=Array.from(points.keys());
+        if(!merged)gesture.reset();
+        merged=null;
         touchPose();
       }
     }
@@ -776,7 +784,15 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
     }
     if(wasActive){
       if(pendingTouch){pendingTouch=false;touchPose();}
-      pair=null;release(true,normal);parkTool();gesture.reset();
+      const other=points.get(pair.find(id=>id!==e.pointerId));
+      const ended=points.get(e.pointerId);
+      if(!merged && e.pointerType==='touch' && points.size===2 && other &&
+          Math.hypot(ended.x-other.x,ended.y-other.y)<=mergeRadius){
+        pair=pair.filter(id=>id!==e.pointerId);
+        merged={dx:ended.x-other.x,dy:ended.y-other.y};
+      }else{
+        merged=null;pair=null;release(true,normal);parkTool();gesture.reset();
+      }
     }
     points.delete(e.pointerId);
     // An already-down third finger never substitutes itself into a live grip.
@@ -793,7 +809,7 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
   }
   function resetInput(){
     if(pendingTouch&&pair){pendingTouch=false;touchPose();}
-    points.clear();pair=null;gesture.reset();mouse=false;release(true,false);parkTool();pendingTouch=false;
+    points.clear();merged=null;pair=null;gesture.reset();mouse=false;release(true,false);parkTool();pendingTouch=false;
   }
   function finishDemo() {
     if(demoDone || !alive)return;
@@ -802,7 +818,7 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
   function demoTick(now){
     if(!initialTime)initialTime=now;
     const t=(now-initialTime)/1000;
-    if(t>=5.3){finishDemo();return;}
+    if(t>=6.5){finishDemo();return;}
     const center=project(.49,.5),r=patchRect();
     const restingTip={x:center.x+Math.min(42,viewW*.11),y:center.y+34};
     const approach=ease((t-.9)/1.15),pull=ease((t-2.75)/1.45);
@@ -814,7 +830,8 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
       spacing,rotation:TOOL_ANGLE,grip:gripForSpacing(spacing),ghost:t>.63&&t<4.8,
       displayScale:mix(.62,1,ease((t-.50)/.65)),atRest:t<.50
     };
-    if(t>=2.45 && t<4.35){demoStarted=true;act(p);}
+    if(t>=2.45 && !demoStarted){demoStarted=true;onGuideClosed?.();}
+    if(t>=2.45 && t<4.35){act(p);}
     else {if(demoStarted && (holding||hanging))release(false);pose=p;}
     if(t>=4.8)pose={...p,spacing:REST_SPACING,ghost:false};
   }
