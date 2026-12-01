@@ -1,7 +1,8 @@
 import {HAIR_RELEASE_MS, hairReleasePose} from './activity-hair.js';
 import {waxPeelProgress,waxExcursion,waxEdgePulse} from './activity-ear.js';
 import { createActivityArt } from './activity-art.js';
-import {getIdleTool, matchHandles, positionPads, positionTool, shiftTool} from './activity-tool.js';
+import {getIdleTool, matchHandles, positionPads, positionTool, shiftTool, fromTweezersPose, usesScabTweezers} from './activity-tool.js';
+import {CLOSED_SPACING, REST_SPACING, MAX_SPACING, createTweezersControl, gripForSpacing} from './tweezers.js';
 
 const clamp = (value, low = 0, high = 1) => Math.min(high, Math.max(low, value));
 
@@ -9,9 +10,8 @@ const distance=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
 const midpoint=(a,b)=>({x:(a.x+b.x)/2,y:(a.y+b.y)/2});
 const plus=(a,dx,dy)=>({x:a.x+dx,y:a.y+dy});
 
-// Keep v27's stored scale: the first 64% represented expression of the core.
-const PRESS_PHASE = .64;
-const WHITEHEAD_READY = PRESS_PHASE * .62;
+const OLD_PRESS_PHASE=.64;
+const FULL_CORE_HOLD_MS=180;
 const idleCue = {
   ear: '耳垢にピンセットの先を合わせ、持ち手の2本指を寄せてください。',
   nail: '2本指で持ち手を動かし、ピンセットの先で爪の端のゴミを挟んでください。',
@@ -53,7 +53,7 @@ function drawGuide(canvas, tool, direction, phase, mouse) {
  * onSave is synchronous and records snapshot and all newly collected pieces together.
  */
 export async function startActivity({
-  kind, stage, canvas, saved, onSave, onStatus, onComplete, onViewChange, showGuide = false,
+  kind, stage, canvas, saved, onSave, onStatus, onComplete, onViewChange, onDepthChange, showGuide = false,
   onGuideSeen, signal, leftHanded = false, sound, vibrate
 }) {
   const art = await createActivityArt(kind, canvas, stage);
@@ -66,21 +66,31 @@ export async function startActivity({
   const listen = (element, type, fn) =>
     element.addEventListener(type, fn, {signal:listeners.signal});
   const contacts = new Map();
+  const scabTool=usesScabTweezers(kind) ? createTweezersControl(leftHanded) : null;
+  let waitingFinger=null, mouseSpacing=CLOSED_SPACING;
   const mouseMode = window.matchMedia?.('(hover: hover) and (pointer: fine)').matches === true;
   const compatible = saved?.kind === kind && (!stage || saved.level == null || saved.level === stage.id);
   // The renderer supplies a stable target order independent of screen size.
   const count = art.targets.length;
+  const oldPressure=kind==='pimple' && compatible && saved.whiteheadVersion!==2;
   const collected = Array.from({length:count}, (_, i) =>
     compatible && (saved.done === true || saved.collected?.[i] === true));
   const chipped = Array.from({length:count}, (_,i) => compatible && saved.chipped?.[i] === true);
   const progress = collected.map((done, i) =>
-    done ? 1 : clamp(compatible && Number.isFinite(saved.progress?.[i]) ? saved.progress[i] : 0));
+    done ? 1 : clamp(compatible && Number.isFinite(saved.progress?.[i]) ? saved.progress[i]/(oldPressure?OLD_PRESS_PHASE:1) : 0));
+  const hasDepth=typeof art.setDepth==='function';
+  if(hasDepth){
+    const next=progress.findIndex((amount,i)=>amount>0&&!collected[i]);
+    const first=collected.findIndex(done=>!done);
+    art.setDepth(compatible?(Number.isFinite(saved.depth)?saved.depth:art.depthStops[next>=0?next:Math.max(first,0)]):0);
+  }
   let pending = compatible ? saved?.pendingChip?.fragment : null;
   if (pending && (pending.kind !== kind || !Number.isInteger(pending.index) ||
       pending.index < 0 || pending.index >= count)) pending = null;
   let disposed = false, paused = false, finished = false, dirty = false;
   let active=null, tool=null, binding=null, previousStatus, tap=null;
   const hairPops=new Map();
+  let expressing=null;
   let jawsClosed=false, mousePress=null, padsBraced=true;
   const hasOverview=kind === 'pimple' && Boolean(stage) && typeof art.setFocus === 'function';
   let focusIndex=hasOverview ? (compatible && Number.isInteger(saved.selectedIndex) &&
@@ -104,7 +114,15 @@ export async function startActivity({
     if (ms) buzz(ms);
     try { sound?.(event); } catch { /* Optional audio does not interrupt the gesture. */ }
   }
+  function reportDepth(){
+    if(hasDepth)onDepthChange?.(art.depth,art.depthStops.filter((_,i)=>!collected[i]));
+  }
   function idle() {
+    if(hasDepth && firstTarget()<0 && !collected.every(Boolean)){
+      const ahead=art.depthStops.some((at,i)=>!collected[i]&&at>art.depth);
+      say(ahead?'下のバーを奥へ動かして、耳垢を探してください。':'下のバーを外側へ戻すと、取り残した耳垢が見えます。');
+      return;
+    }
     if(hasOverview && focusIndex === null) say('顔の白ニキビをひとつ選んでください。');
     else say(mouseMode ? mouseCue[kind] : idleCue[kind]);
   }
@@ -117,12 +135,14 @@ export async function startActivity({
     const snapshot = {kind, progress:[...progress], collected:[...collected], done:collected.every(Boolean)};
     if (stage) snapshot.level=stage.id;
     if (hasOverview) snapshot.selectedIndex=focusIndex;
+    if (kind === 'pimple') snapshot.whiteheadVersion=2;
     if (kind === 'ear') snapshot.chipped=[...chipped];
+    if (hasDepth) snapshot.depth=art.depth;
     if (pending) snapshot.pendingChip = {fragment:{...pending}};
     onSave?.(snapshot, fragments);
   }
   function announceDone() {
-    if (finished || hairPops.size || !collected.every(Boolean)) return;
+    if (finished || expressing || hairPops.size || !collected.every(Boolean)) return;
     finished = true;
     say('すべて取り終わりました。');
     onComplete?.();
@@ -139,7 +159,7 @@ export async function startActivity({
       progress[fragment.index]=1;
     }
     dirty = true;
-    save([fragment]);
+    save([fragment]);reportDepth();
   }
   function gripPoint(index) {
     const p=art.getGripPoint?.(index,progress[index],chipped[index]) || art.targets[index];
@@ -153,6 +173,7 @@ export async function startActivity({
   }
   function available(index) {
     if(index<0 || index>=count || collected[index])return false;
+    if(hasDepth&&art.depthVisibility(index)<.50)return false;
     const cover=stage?.targets[index]?.coveredBy;
     return !Number.isInteger(cover) || collected[cover];
   }
@@ -185,6 +206,11 @@ export async function startActivity({
     return Array.from(contacts.entries(),([id,e])=>({id,x:e.clientX-rect.left,y:e.clientY-rect.top,mouse:e.pointerType!=='touch'}));
   }
   function aimMouse(p,closed) {
+    if(scabTool){
+      const at=getIdleTool(kind,rect.width,rect.height,p,leftHanded);
+      const spacing=closed?mouseSpacing:Math.max(mouseSpacing,REST_SPACING);
+      return fromTweezersPose(kind,{...at,spacing,grip:gripForSpacing(spacing),contacts:at.handles},at);
+    }
     const centered=shiftTool(tool,p.x-tool.x,p.y-tool.y);
     const gap=closed ? centered.closeSpan*.96 : centered.restSpan;
     const nx=-Math.sin(centered.angle), ny=Math.cos(centered.angle), mid=centered.center;
@@ -209,14 +235,20 @@ export async function startActivity({
     }
     // Only a new pickup repositions the instrument. Align both metal rails
     // exactly to the measured touches, including a slightly off-center landing.
-    if(kind!=='pimple' && !active && touches.length===2 && pickup) {
+    if(scabTool && touches.length===2){
+      const keep=!!active || previous?.continued || (!pickup && previous);
+      const native=scabTool.start(touches[0],touches[1],rect,keep?tool:null);
+      tool=fromTweezersPose(kind,native,tool);
+    }else if(kind==='hair' && !active && touches.length===2 && pickup) {
       const hs=tool.handles.slice();
       touches.forEach((p,i)=>hs[slots[i]]={x:p.x,y:p.y});
       const wide=Math.max(0,distance(...hs)-tool.restSpan);
       tool=positionTool(kind,hs,{...tool,restSpan:tool.restSpan+wide,closeSpan:tool.closeSpan+wide});
     }
-    binding={touches,slots,base:tool,
-      moveSingle:!!active || (kind==='pimple' ? !pickup : distance(touches[0],tool.handles[slots[0]])<29*tool.scale)};
+    const continued=!!scabTool && !!previous && touches.length===1 &&
+      (previous.touches.length===2 || previous.continued) && tool.spacing<=CLOSED_SPACING;
+    binding={touches,slots,base:tool,continued,
+      moveSingle:!!active || continued || (!scabTool && (kind==='pimple' ? !pickup : distance(touches[0],tool.handles[slots[0]])<29*tool.scale))};
   }
   function moveTool(now) {
     if(!binding || !tool)return;
@@ -234,7 +266,17 @@ export async function startActivity({
       return;
     }
     if(current.length===1 && kind!=='pimple') {
-      if(binding.moveSingle)tool=shiftTool(base,p.x-u.x,p.y-u.y);
+      if(binding.moveSingle){
+        const dx=p.x-u.x,dy=p.y-u.y;
+        if(scabTool){
+          const handles=base.handles.map(tip=>plus(tip,dx,dy));
+          tool=fromTweezersPose(kind,scabTool.pose(...handles,rect),base);
+        }else tool=shiftTool(base,dx,dy);
+      }
+      return;
+    }
+    if(scabTool){
+      tool=fromTweezersPose(kind,scabTool.pose(current[0],current[1],rect),base);
       return;
     }
     const handles=base.handles.slice();
@@ -316,7 +358,13 @@ export async function startActivity({
       detached:false,
       variant:kind==='ear' && chipped[index]?'remainder':undefined};
     fx('catch',kind==='hair'?0:5);
-    if(kind==='pimple')say('指を寄せると、白い芯が出てきます。');
+    if(kind==='pimple'){
+      const m=stage?.targets[index];
+      active.strokes=m?.pressCount || 1;
+      active.stroke=Math.min(active.strokes-1,Math.floor(progress[index]*active.strokes+.000001));
+      say(m?.pimpleType==='stubborn'?'硬い芯です。指を寄せ、いったんゆるめて押し直します。':
+        m?.pimpleType==='overfull'?'ふくらんだ先を、そっと挟みます。':'左右から押して、芯の根元まで出します。');
+    }
     else say(label(index)+'をつまみました。'+directionWord(t.dirX,t.dirY)+'へ引いてください。');
   }
   function collectWhitehead(index) {
@@ -326,22 +374,61 @@ export async function startActivity({
     if(stage){fragment.level=stage.id;fragment.material=material(index);}
     return fragment;
   }
+  function express(index,from) {
+    if(hasOverview&&focusIndex!==index)focus(index,false);
+    const burst=stage?.targets[index]?.pimpleType==='overfull';
+    expressing={index,burst,from,lastFrame:null,elapsed:0,fullTime:0,showedFull:false};
+    markProgress(index,1);
+    save();
+    fx('break',burst?15:8);
+    say(burst?'軽く押すと、芯が飛び出しました。':'芯が根元まで押し出されています。');
+    requestPaint();
+  }
   function squeeze(closing) {
-    const g=active, compression=pressContact(g.index);
-    g.padPressure=(mousePress || contacts.size===2) ? (compression ?? 0) : 0;
+    if(expressing)return;
+    const g=active, paired=mousePress || contacts.size===2;
+    const compression=pressContact(g.index);
+    g.padPressure=paired ? (compression ?? 0) : 0;
+    if(!paired)return;
+    // A braced pair must actually open around the pore between strokes. One
+    // lost pointer, or shifting the pressed pair away, is not an unloaded stroke.
+    if(g.locked){
+      const at=gripPoint(g.index), [l,r]=tool.padTips;
+      const reach=(art.targets[g.index].contactRadius||10*tool.scale)+3*tool.scale;
+      if(l.x<at.x-.80*reach && r.x>at.x+.80*reach && g.padPressure<=.18) {
+        g.locked=false;say('もう一度、左右から押してください。');
+      }
+      return;
+    }
     if(!closing || !g.padPressure)return;
-    const resistance=clamp(stage?.targets[g.index]?.resistance || 1,.55,1.8);
-    markProgress(g.index,PRESS_PHASE*g.padPressure**resistance);
-    if(progress[g.index]<WHITEHEAD_READY)return;
-
-    const fragment=collectWhitehead(g.index);
-    active=null;binding=null;mousePress=null;
+    const m=stage?.targets[g.index], burst=m?.pimpleType==='overfull';
+    const required=burst ? .26 : g.strokes>1 ? .87+.015*g.strokes : .88;
+    const fraction=clamp(g.padPressure/required);
+    const exposure=(g.stroke+(burst ? .29 : 1)*fraction)/g.strokes;
+    if(fraction>=1 && g.stroke+1>=g.strokes){
+      // Animate the last segment even if one input event crosses the entire range.
+      express(g.index,Math.min(burst ? .24 : .92,progress[g.index]));
+    }else{
+      markProgress(g.index,exposure);
+      if(fraction>=1){
+        g.stroke++;g.locked=true;
+        fx('press',6);
+        say(mousePress?'芯が少し出ました。いったんボタンを離し、もう一度長押ししてください。':
+          '芯が少し出ました。指をゆるめてから、もう一度押してください。');
+      }
+    }
+  }
+  function finishExpression() {
+    const {index}=expressing;
+    expressing=null;active=null;binding=null;mousePress=null;
+    const fragment=collectWhitehead(index);
     clearContacts();
     if(hasOverview)focus(null,false);
     save([fragment]);
-    fx('break',10);
+    const ready=progress.findIndex((p,i)=>p>=1&&!collected[i]);
+    if(ready>=0){express(ready,.85);return;}
     if(!collected.every(Boolean))say('芯が取れました。次の白ニキビを選んでください。');
-    announceDone();
+    announceDone();requestPaint();
   }
 
   function pull() {
@@ -400,7 +487,7 @@ export async function startActivity({
     }
   }
   function update(now=performance.now()) {
-    if(paused||disposed||finished||!contacts.size||!binding)return;
+    if(paused||disposed||finished||expressing||!contacts.size||!binding)return;
     const priorPads=tool?.padTips;
     moveTool(now);
     const touches=samples(), mouse=touches[0]?.mouse;
@@ -408,6 +495,13 @@ export async function startActivity({
     // A real converging movement of the displayed, opposed tips is required.
     const closing=priorPads && (priorPads[1].x-priorPads[0].x)-
       (tool.padTips[1].x-tool.padTips[0].x)>.00001;
+    if(active && scabTool && tool.grip<.58){
+      // The original spring relinquishes the specimen when deliberately opened.
+      // Leave both real contacts armed so a subsequent close can pick it up again.
+      const openTool=tool, openBinding=binding;
+      release();tool=openTool;binding=openBinding;
+      return;
+    }
     if(!active && tool) {
       if(kind==='pimple') {
         if(focusIndex!==null && available(focusIndex)){
@@ -415,15 +509,16 @@ export async function startActivity({
           if((mousePress || touches.length===2) && compression!==null && closing)begin(focusIndex);
         }
       } else {
-        if(tool.gap>3.8*tool.scale)jawsClosed=false;
-        if((mouse || touches.length===2) && !jawsClosed && tool.gap<=1.4*tool.scale){
+        const closed=scabTool?tool.spacing<=CLOSED_SPACING+1e-6:tool.gap<=1.4*tool.scale;
+        if(scabTool?!closed:tool.gap>3.8*tool.scale)jawsClosed=false;
+        if((mouse || touches.length===2) && !jawsClosed && closed){
           jawsClosed=true;
           const i=nearestJaw();
           if(i>=0)begin(i);
         }
       }
     }
-    if(active && kind!=='pimple'){
+    if(active && kind==='hair'){
       // A compact grip can be reported as one or two contacts. Keep the spring
       // engaged around the specimen as both underlying handles track the hand.
       const bite=(kind==='hair'?.5:1.3)*tool.scale, nx=-Math.sin(tool.angle),ny=Math.cos(tool.angle);
@@ -431,6 +526,16 @@ export async function startActivity({
     }
     advance(now,closing);
     requestPaint();
+  }
+  function setDepth(value){
+    if(!hasDepth||!Number.isFinite(value)||disposed||paused||finished)return;
+    const next=clamp(value);if(next===art.depth)return;
+    if(contacts.size||active||pending)resetInput();
+    if(finished)return;
+    tool=null;binding=null;tap=null;jawsClosed=false;
+    scabTool?.reset?.();
+    art.setDepth(next);dirty=true;save();reportDepth();
+    ensureTool();idle();requestPaint();
   }
   function focus(index,persist=true) {
     focusIndex=index;
@@ -453,7 +558,8 @@ export async function startActivity({
     }
     settle();active=null;binding=null;mousePress=null;jawsClosed=false;
     if(hadDetached && hasOverview)focus(null);
-    else if(kind==='pimple'){tool=null;ensureTool();}
+    else if(kind==='pimple'){if(!expressing){tool=null;ensureTool();}}
+    else if(scabTool && tool)tool=getIdleTool(kind,rect.width,rect.height,tool,leftHanded);
     else if(tool) {
       const nx=-Math.sin(tool.angle),ny=Math.cos(tool.angle);
       const neutral=getIdleTool(kind,rect.width,rect.height,{x:tool.x,y:tool.y},leftHanded);
@@ -473,12 +579,14 @@ export async function startActivity({
     announceDone();requestPaint();
   }
   function clearContacts() {
+    waitingFinger=null;
     const ids=[...contacts.keys()];contacts.clear();
     for(const id of ids)if(canvas.hasPointerCapture?.(id))canvas.releasePointerCapture(id);
   }
   function resetInput() {clearContacts();tap=null;release();}
   function backToOverview() {
     if(!hasOverview||focusIndex===null||disposed)return false;
+    if(expressing)return true;
     resetInput();if(focusIndex!==null)focus(null);return true;
   }
   function overviewAt(p) {
@@ -492,7 +600,7 @@ export async function startActivity({
     return index;
   }
   function down(e) {
-    if(paused||finished||contacts.has(e.pointerId)||contacts.size>=2||(e.pointerType!=='touch'&&e.button!==0))return;
+    if(paused||finished||expressing||contacts.has(e.pointerId)||contacts.size>=2||(e.pointerType!=='touch'&&e.button!==0))return;
     e.preventDefault();
     contacts.set(e.pointerId,e);
     try{canvas.setPointerCapture(e.pointerId);}catch{}
@@ -528,6 +636,13 @@ export async function startActivity({
       if(distance(samples()[0],tap.p)>16)tap.moved=true;
       return;
     }
+    if(scabTool && contacts.size===2){
+      // The two moves from one touch sample arrive separately. Evaluate them
+      // together so a symmetric pinch is not mistaken for a planted thumb.
+      const previous=waitingFinger;waitingFinger=e.pointerId;
+      if(previous===null || previous===e.pointerId){requestPaint();return;}
+      waitingFinger=null;
+    }
     update();
   }
   function up(e) {
@@ -541,7 +656,8 @@ export async function startActivity({
     }
     if(e.type==='pointerup'&&Number.isFinite(e.clientX)&&Number.isFinite(e.clientY)){
       contacts.set(e.pointerId,e);update();
-    }
+    }else if(waitingFinger!==null)update();
+    waitingFinger=null;
     contacts.delete(e.pointerId);
     // Rebase on the exact rendered pose when a touchscreen merges, restores,
     // or reassigns one contact; the remaining material never jumps to that finger.
@@ -566,7 +682,10 @@ export async function startActivity({
       if(tool){
         const hs=tool.handles.map(p=>({x:p.x*sx,y:p.y*sy}));
         if(kind==='pimple')tool=positionPads(hs,tool);
-        else {
+        else if(scabTool){
+          const scaled={...tool,x:tool.x*sx,y:tool.y*sy,contacts:hs};
+          tool=fromTweezersPose(kind,scaled,{...tool,width:next.width,height:next.height});
+        }else {
           const m=getIdleTool(kind,next.width,next.height,{x:tool.x*sx,y:tool.y*sy},leftHanded);
           tool=positionTool(kind,hs,m);
         }
@@ -580,7 +699,8 @@ export async function startActivity({
   function paint(now) {
     paintId=0;
     if (disposed || paused || document.hidden) return;
-    if(mousePress)update(now);
+    if(waitingFinger!==null){waitingFinger=null;update(now);}
+    if(mousePress&&!active?.locked)update(now);
     const g=active;
     ensureTool();
     let held=null, visibleTool=tool;
@@ -596,14 +716,30 @@ export async function startActivity({
         visibleTool={...tool,...contact,jawTips:tool.jawTips.map(p=>plus(p,contact.x-tool.x,contact.y-tool.y))};
       }
       const t=art.targets[g.index],x=visibleTool.x/rect.width,y=visibleTool.y/rect.height;
-      const exposure=clamp(progress[g.index]/PRESS_PHASE);
+      const exposure=clamp(progress[g.index]);
       held={index:g.index,x,y,dx:x-t.x,dy:y-t.y,grip:kind==='pimple'?(g.padPressure||0):1,
         startX:g.start.x/rect.width,startY:g.start.y/rect.height,gripOffset:g.gripOffset,base:g.base,
         inputX:g.point.x/rect.width,inputY:g.point.y/rect.height,tension:g.tension,
         exposed:exposure,detached:g.detached,variant:g.variant};
     }
     for(const [index,pop] of hairPops)if(now-pop.time>=HAIR_RELEASE_MS)hairPops.delete(index);
-    art.draw({progress,collected,chipped,active:held,tool:visibleTool,hairPops,focusIndex,leftHanded,time:now});
+    let core=null;
+    if(expressing){
+      const e=expressing;
+      // A suspended tab or dropped frame must not skip the visibly free core.
+      const dt=e.lastFrame===null ? 0 : clamp(now-e.lastFrame,0,48);
+      e.lastFrame=now;e.elapsed+=dt;
+      const t=clamp(e.elapsed/(e.burst?95:160));
+      const fraction=e.from+(1-e.from)*(1-(1-t)**2);
+      if(e.showedFull)e.fullTime+=dt;
+      e.showedFull=t===1;
+      core={index:e.index,fraction,burst:e.burst};
+    }
+    art.draw({progress,collected,chipped,active:held,core,tool:visibleTool,hairPops,focusIndex,leftHanded,time:now});
+    if(expressing){
+      if(expressing.fullTime>=FULL_CORE_HOLD_MS)finishExpression();
+      else requestPaint();
+    }
     if(hairPops.size)requestPaint();
     else if(kind==='hair')announceDone();
     const elapsed=now-guideStart;
@@ -638,6 +774,17 @@ export async function startActivity({
     art.destroy?.();
   }
 
+  if(scabTool)listen(canvas,'wheel',e=>{
+    if(e.ctrlKey || paused || finished || samples().some(touch=>!touch.mouse))return;
+    e.preventDefault();ensureTool();if(!tool)return;
+    const delta=clamp(e.deltaY*(e.deltaMode===1?.9:e.deltaMode===2?5:.055),-10,10);
+    mouseSpacing=clamp(mouseSpacing+delta,CLOSED_SPACING,MAX_SPACING);
+    if(contacts.size)update();
+    else {
+      tool=aimMouse({x:e.clientX-rect.left,y:e.clientY-rect.top},true);
+      requestPaint();
+    }
+  });
   listen(canvas,'pointerdown',down);
   listen(canvas,'pointermove',move);
   for (const type of ['pointerup','pointercancel','lostpointercapture']) listen(canvas,type,up);
@@ -653,20 +800,17 @@ export async function startActivity({
     settle();
     if(hasOverview)focus(null);
   }
-  if(kind==='pimple' && compatible) {
-    // A previous version saved expressed cores while waiting for a drag.
-    const ready=[];
-    for(let i=0;i<count;i++){
-      if(!collected[i] && progress[i]>=WHITEHEAD_READY)ready.push(collectWhitehead(i));
-    }
-    if(ready.length){
-      if(hasOverview && collected[focusIndex])focus(null,false);
-      save(ready);
-    }
+  if(kind==='pimple' && compatible){
+    // A completed, uncollected core resumes its visible finish before the
+    // atomic collection transaction. Partly expressed cores retain their length.
+    const ready=progress.findIndex((p,i)=>!collected[i]&&p>=1);
+    if(ready>=0)express(ready,.85);
+    if(oldPressure){dirty=true;save();}
   }
+  reportDepth();
   if(hasOverview)onViewChange?.(focusIndex===null?'overview':'detail');
   idle();
   announceDone();
   resize();
-  return {save, destroy, pause, resume,backToOverview};
+  return {save, destroy, pause, resume,backToOverview,setDepth};
 }

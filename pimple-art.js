@@ -80,6 +80,18 @@ function drawCore(ctx,x,y,w,h,seed) {
   ctx.restore();
 }
 
+// The solid keeps its shape under the skin. A moving clipping line exposes
+// first its rounded head and finally its narrow base, with a clear gap at release.
+export function drawExtrudedCore(ctx,x,y,fraction,s,seed,burst=false) {
+  if(fraction<=.01)return;
+  const w=(burst?15:12)*s, h=(burst?31:25)*s;
+  const emerge=clamp(fraction,0,1), free=clamp((emerge-.86)/.14,0,1);
+  const tipY=y+(1-emerge)*h*.96-free*(burst?7:3)*s;
+  ctx.save();ctx.beginPath();ctx.rect(x-2*h,y-2*h,4*h,2*h+.5*s);ctx.clip();
+  ctx.shadowColor='rgba(92,64,45,.29)';ctx.shadowBlur=1.6*s;ctx.shadowOffsetY=1.2*s;
+  drawCore(ctx,x,tipY,w,h,seed);ctx.restore();
+}
+
 export async function createPimpleArt(canvas,stage) {
   const [face,atlas,thumb,indexPhoto] = await Promise.all([
     loadPhoto(stage.image),loadPhoto('./assets/face-lesions.webp'),
@@ -93,7 +105,7 @@ export async function createPimpleArt(canvas,stage) {
     x:(view.x+mark.x*sw*view.scale)/w, y:(view.y+mark.y*sh*view.scale)/h,
     dirX:0,dirY:-1,
     hitRadius:clamp(mark.w*.82*view.scale,15,30),
-    contactRadius:mark.w*.62*view.scale
+    contactRadius:mark.w*.62*view.scale*(mark.pimpleType==='overfull'?1.38:1)
   }));
   function layout(force=false) {
     const width = Math.max(1,canvas.clientWidth), height = Math.max(1,canvas.clientHeight);
@@ -122,15 +134,32 @@ export async function createPimpleArt(canvas,stage) {
     const next=Number.isInteger(value) && stage.targets[value] ? value : null;
     if (focus!==next) {focus=next; layout(true);}
   }
-  function drawBump(i,x,y,scale,press) {
+  function drawBump(i,x,y,scale,press,exposure) {
     ctx.save(); ctx.translate(x,y);
     if (press>0) {
       ctx.scale(1-.15*press,1+.08*press);
       const side=patches[i].width*scale;
       ctx.drawImage(patches[i],-side/2,-side/2,side,side);
     }
-    const side=sourceSide*scale;
+    const swollen=stage.targets[i].pimpleType==='overfull';
+    const size=swollen?1.52:1, side=sourceSide*scale*size;
+    // The tense, pale dome is larger than the neighboring ordinary papules.
+    // Its photographic relief subsides as the compacted core leaves.
+    ctx.globalAlpha=1-.88*exposure**1.7;
+    if(swollen){
+      const r=5.3*scale;
+      ctx.fillStyle=fade(ctx,0,0,r*2.2,[[0,'rgba(231,188,147,.52)'],[.65,'rgba(221,154,125,.21)'],[1,'rgba(205,138,113,0)']]);
+      ctx.fillRect(-r*2.2,-r*2.2,r*4.4,r*4.4);
+    }
     ctx.drawImage(atlas,i*tileSize,(stage.id-1)*tileSize,tileSize,tileSize,-side/2,-side/2,side,side);
+    if(swollen){
+      // A small directional reflection makes the taut dome distinct from
+      // the smaller matte lesions in the same photograph.
+      ctx.translate(-1.7*scale,-2.5*scale);ctx.scale(1,.62);
+      const glint=3.5*scale;
+      ctx.fillStyle=fade(ctx,0,0,glint,[[0,'rgba(255,249,225,.55)'],[.48,'rgba(255,243,218,.28)'],[1,'rgba(255,241,219,0)']]);
+      ctx.fillRect(-glint,-glint,glint*2,glint*2);
+    }
     ctx.restore();
   }
   function drawPore(x,y,scale) {
@@ -158,17 +187,16 @@ export async function createPimpleArt(canvas,stage) {
         drawPore(x,y,s);
         continue;
       }
-      drawBump(i,x,y,s,id===i ? clamp(a?.grip||0,0,1) : 0);
-      if(i!==id)continue;
-      const exposed=clamp(a?.exposed ?? (frame.progress?.[i]||0)/.64,0,1);
-      if(exposed>.01) {
+      const exposed=clamp(frame.core?.index===i?frame.core.fraction:a?.exposed??frame.progress?.[i]??0,0,1);
+      drawBump(i,x,y,s,id===i ? clamp(a?.grip||0,0,1) : 0,exposed);
+      if(i===id && exposed>.01) {
         const scale=clamp(Math.min(w,h)/380,.7,1.4);
-        core={x,y,w:(3+exposed*8)*scale,h:(2+exposed*17)*scale};
+        core={x,y,exposed,scale,burst:stage.targets[i].pimpleType==='overfull'};
       }
     }
     if (id===null) return;
     if (pads?.length===2) drawPads(ctx,[thumb,indexPhoto],pads,clamp(Math.min(w,h)/420,.65,1.32),w);
-    if(core)drawCore(ctx,core.x,core.y,core.w,core.h,id+stage.id);
+    if(core)drawExtrudedCore(ctx,core.x,core.y,core.exposed,core.scale,id+stage.id,core.burst);
   }
   layout();
   return {

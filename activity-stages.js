@@ -1,3 +1,4 @@
+import { coatBands } from './ear-camera.js';
 import { FACE_SPOTS } from './activity-face-spots.js';
 import { nailRimAt } from './activity-nail.js';
 
@@ -82,9 +83,25 @@ const waxLevels = [
 ];
 const ear = waxLevels.map(([name, pieces], i) => {
   const material = i%2 ? 'wet' : 'dry';
-  const targets = pieces.map(p => mark(p.x,p.y,p.pull,p.width,p.height,material,p.resistance,
-    {angle:radians(p.rotation),wall:p.position}));
-  return stage('ear',i+1,name,'ear-canal',.5,targets,{wax:material});
+  const targets=pieces.map((p,j)=>{
+    const plane=j%3===1?'entry':'canal';
+    const depth=plane==='entry'?[.47,.54,.59][Math.floor(j/3)%3]:[.78,.85,.96,.89][j%4];
+    const tenacious=material==='wet' && i>=7 && (j%3===0 || j===pieces.length-1);
+    return mark(p.x,p.y,p.pull,p.width,p.height,material,tenacious?1.9+i*.035:p.resistance,
+      {angle:radians(p.rotation),wall:p.position,plane,depth,tenacious});
+  });
+  // These are additional pieces, so the indices of all pre-camera saved
+  // deposits, including partially fractured flakes, stay stable.
+  const bands=i>=8?[0,1,2]:i===7?[0,1]:i===6?[1]:[];
+  for(const band of bands){
+    const [l,t,r,b]=coatBands[band],x=(l+r)/2,y=(t+b)/2;
+    const angle=Math.atan2(.5-y,.5-x)*180/Math.PI;
+    targets.push(mark(x,y,angle,(r-l)*380,(b-t)*570,material,
+      material==='wet'?2.16:1.23,{wall:'auricle',plane:'outer',depth:0,coatBand:band,tenacious:material==='wet'}));
+  }
+  const names={6:'外耳に重なる薄片',7:'耳のひだにこびりつく耳垢',8:'耳を覆う乾いた層',9:'耳全体を覆う粘りの強い耳垢'};
+  return stage('ear',i+1,names[i]||name,'ear-canal',.5,targets,
+    {wax:material,previewDepth:bands.length?0:targets[0].depth});
 });
 
 // Position x is measured along the photographed free edge. Even the short
@@ -125,29 +142,73 @@ function strand(x,y,material,pull,length) {
   return mark(x,y,pull,strand.w,length || strand.h,material,strand.resistance,
     {shape:strand.shape,color:strand.color});
 }
+// Coordinates and growth angles are registered to the clean photograph for
+// each numbered stage. The frame keeps the identifying joint, brow or navel
+// visible next to the working area at different screen aspect ratios.
 const hairLevels = [
-  ['細い黒い毛', [strand(.49,.52,'dark',-69)]],
-  ['長さの違う二本', [strand(.43,.44,'dark',-110,20),strand(.57,.57,'dark',-54,38)]],
-  ['向きの違う三本', [strand(.38,.46,'dark',-121),strand(.52,.57,'dark',-60),strand(.65,.43,'dark',27)]],
-  ['細い毛と太い毛', [strand(.39,.41,'dark',-81),strand(.59,.39,'coarse',-119),strand(.48,.55,'coarse',-47),strand(.64,.66,'dark',-81)]],
-  ['短く太い毛の集まり', [strand(.44,.46,'short',-113),strand(.55,.44,'short',-65),strand(.49,.53,'short',-91),strand(.60,.56,'short',-38),strand(.42,.61,'short',-129)]],
-  ['曲がった毛とまっすぐな毛', [strand(.38,.36,'bent',-42),strand(.58,.38,'dark',-92),strand(.46,.49,'bent',-113),strand(.65,.50,'dark',-53),strand(.37,.62,'dark',-65),strand(.55,.68,'bent',-119)]],
-  ['くせのある毛', [strand(.38,.37,'curly',-108),strand(.55,.36,'curly',-53),strand(.65,.46,'bent',-119),strand(.47,.47,'curly',-76),strand(.37,.57,'curly',-37),strand(.57,.59,'curly',-93),strand(.47,.68,'dark',-47)]],
-  ['黒い毛と細い白い毛', [strand(.36,.36,'dark',-82),strand(.49,.32,'white',-51),strand(.63,.38,'dark',-108),strand(.42,.47,'white',-74),strand(.57,.51,'dark',-46),strand(.36,.61,'white',-117),strand(.49,.68,'dark',-60),strand(.65,.63,'white',-82)]],
-  ['白髪・くせ毛・短い毛', [strand(.38,.34,'short',-52),strand(.52,.32,'white-coarse',-117),strand(.65,.37,'curly',-83),strand(.42,.45,'curly',-114),strand(.58,.47,'short',-54),strand(.35,.56,'white-coarse',-66),strand(.49,.57,'short',-119),strand(.64,.61,'white-coarse',-85),strand(.46,.69,'curly',-62)]],
-  ['密集した毛', [strand(.37,.37,'dark',-113),strand(.49,.34,'short',-54),strand(.62,.38,'curly',-73),strand(.42,.45,'coarse',-48),strand(.56,.46,'white',-116),strand(.66,.51,'bent',-59),strand(.36,.56,'short',-93),strand(.49,.55,'white-coarse',-127),strand(.58,.63,'curly',-56),strand(.43,.66,'dark',-76)]]
+  ['すねの細い毛', 'shin-a', [.19,.06,.78,.74], [
+    strand(.49,.48,'dark',74,25)
+  ]],
+  ['前腕の長さの違う毛', 'forearm-a', [.20,.26,.83,.87], [
+    strand(.405,.39,'dark',55,19),strand(.61,.55,'dark',66,29)
+  ]],
+  ['眉の縁の細い毛', 'brow-a', [.13,.28,.83,.72], [
+    strand(.29,.464,'dark',-155,19),strand(.52,.311,'dark',-163,17),strand(.70,.505,'dark',-144,18)
+  ]],
+  ['お腹の細い毛と太い毛', 'abdomen-a', [.23,.30,.77,.73], [
+    strand(.39,.504,'dark',55,19),strand(.574,.49,'coarse',117,23),
+    strand(.465,.57,'coarse',72,26),strand(.554,.632,'dark',102,23)
+  ]],
+  ['脇の短く太い毛', 'axilla-a', [.23,.24,.77,.76], [
+    strand(.395,.413,'short',112,15),strand(.533,.393,'short',84,16),
+    strand(.473,.487,'short',126,18),strand(.584,.532,'short',97,17),strand(.477,.590,'short',65,16)
+  ]],
+  ['すねの曲がった毛', 'shin-b', [.17,.20,.76,.88], [
+    strand(.38,.32,'bent',82,27),strand(.59,.34,'dark',103,26),
+    strand(.45,.44,'bent',89,26),strand(.57,.52,'dark',104,25),
+    strand(.34,.585,'dark',68,23),strand(.475,.665,'bent',102,25)
+  ]],
+  ['脇のくせ毛', 'axilla-b', [.23,.22,.79,.78], [
+    strand(.38,.395,'curly',119,26),strand(.54,.368,'curly',107,22),
+    strand(.59,.45,'bent',103,23),strand(.462,.475,'curly',134,26),
+    strand(.402,.564,'curly',104,25),strand(.552,.576,'curly',69,25),strand(.48,.654,'dark',76,23)
+  ]],
+  ['前腕に混じる白い毛', 'forearm-b', [.18,.21,.83,.82], [
+    strand(.52,.294,'dark',119,23),strand(.70,.327,'white',123,24),
+    strand(.415,.396,'dark',115,22),strand(.575,.443,'white',128,26),
+    strand(.685,.472,'dark',113,24),strand(.312,.543,'white',110,22),
+    strand(.466,.592,'dark',123,25),strand(.367,.687,'white',110,26)
+  ]],
+  ['眉の上下に混じる白い毛', 'brow-b', [.11,.26,.90,.73], [
+    strand(.184,.536,'short',-51,14),strand(.283,.382,'white-coarse',-40,16),
+    strand(.366,.506,'curly',-34,15),strand(.416,.341,'curly',-28,16),
+    strand(.497,.474,'short',-24,14),strand(.55,.318,'white-coarse',-19,16),
+    strand(.634,.459,'short',-14,15),strand(.707,.330,'white-coarse',-7,17),strand(.79,.452,'curly',11,14)
+  ]],
+  ['へその下に集まる腹毛', 'abdomen-b', [.22,.27,.79,.695], [
+    strand(.408,.452,'dark',51,18),strand(.564,.447,'short',132,15),
+    strand(.363,.52,'curly',47,21),strand(.47,.513,'coarse',73,22),
+    strand(.625,.516,'white',127,18),strand(.548,.55,'bent',105,21),
+    strand(.42,.59,'short',59,16),strand(.60,.60,'white-coarse',117,19),
+    strand(.495,.622,'curly',83,22),strand(.54,.662,'dark',111,20)
+  ]]
 ];
-const hair = hairLevels.map(([name,targets],i) => stage('hair',i+1,name,'hair-base',.50,targets));
+const hair = hairLevels.map(([name,photo,hairFrame,targets],i) =>
+  stage('hair',i+1,name,'hair-'+photo,(hairFrame[1]+hairFrame[3])/2,targets,{hairFrame}));
 
 const faceNames = ['男性の頬','女性の頬とあご','そばかすのある両頬','男性のこめかみと頬',
   'ひげのあるあご','女性の頬の白ニキビ','男性の額とこめかみ','そばかすと両頬の白ニキビ',
   '男性の頬・あご・額','女性の顔全体'];
 const facePhotos = [2,1,3,4,6,9,8,7,10,5];
+// Rows correspond to levels; characters follow the photographed landmark order.
+const coreTypes=['n','nn','nsn','nsbn','snbns','nsbsns','sbnsnss','ssbnssnb','sbssnssbs','ssbsnssbss'];
 const pimple = FACE_SPOTS.map((spots,i) => {
   const id=i+1;
   const targets = spots.map(([x,y,landmark],j) => {
     const w = 12 + ((i+j)%3);
-    return mark(x,y,-90,w,w*.85,'core',.88+i*.025,{landmark});
+    const letter=coreTypes[i][j], pimpleType=({n:'normal',s:'stubborn',b:'overfull'})[letter];
+    const pressCount=pimpleType==='stubborn' ? (id>=9?4:id>=6?3:2) : 1;
+    return mark(x,y,-90,w,w*.85,'core',.88+i*.025,{landmark,pimpleType,pressCount});
   });
   return stage('pimple',id,faceNames[i],'face-'+String(facePhotos[i]).padStart(2,'0'),.50,targets);
 });

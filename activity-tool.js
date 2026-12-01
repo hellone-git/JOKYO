@@ -1,10 +1,43 @@
+import {CLOSED_SPACING, REST_SPACING, FINGER_OFFSET, TOOL_ANGLE, createToolGesture, jawGapForSpacing, gripForSpacing, drawTweezers} from './tweezers.js';
+
 // All coordinates are CSS pixels in the play canvas. The contact geometry below
 // is used by both input and drawing, even while a piece is under tension.
 const clamp=(n,a,b)=>Math.max(a,Math.min(b,n));
 const point=(x,y)=>({x,y});
 const mid=(a,b)=>point((a.x+b.x)/2,(a.y+b.y)/2);
 
+export const usesScabTweezers=kind=>kind==='ear'||kind==='nail';
+
+export function fromTweezersPose(kind,pose,model) {
+  const angle=pose.rotation+Math.PI/2, gap=jawGapForSpacing(pose.spacing);
+  const nx=Math.cos(pose.rotation),ny=Math.sin(pose.rotation);
+  const jawTips=[point(pose.x-nx*gap/2,pose.y-ny*gap/2),point(pose.x+nx*gap/2,pose.y+ny*gap/2)];
+  return {...model,...pose,kind,angle,gap,span:pose.rawSpacing,center:mid(...pose.contacts),
+    handles:pose.contacts,jawTips};
+}
+
+function restingTweezers(kind,width,height,target,leftHanded,scale) {
+  const {x,y}=target, rotation=leftHanded?-TOOL_ANGLE:TOOL_ANGLE, sign=leftHanded?-1:1;
+  // Invert the original screen-edge projection so the first jaws meet the
+  // indicated specimen even on a short or narrow play field.
+  const offset=Math.max(0,Math.min(FINGER_OFFSET*Math.SQRT1_2,2*(leftHanded?x:width-x)/3,2*(height-y)/3));
+  const center=point(x+sign*offset,y+offset), margin=3;
+  const roomX=Math.max(0,Math.min(center.x,width-center.x)-margin);
+  const roomY=Math.max(0,Math.min(center.y,height-center.y)-margin);
+  const half=Math.min(REST_SPACING/2,Math.hypot(roomX,roomY));
+  const dx=Math.min(roomX,half,Math.max(half*Math.SQRT1_2,Math.sqrt(Math.max(0,half*half-roomY*roomY))));
+  const dy=sign*Math.sqrt(Math.max(0,half*half-dx*dx));
+  const handles=[point(center.x-dx,center.y+dy),point(center.x+dx,center.y-dy)];
+  const spacing=Math.max(CLOSED_SPACING,2*half);
+  return fromTweezersPose(kind,{x,y,rotation,reach:offset/Math.SQRT1_2,spacing,rawSpacing:2*half,
+    grip:gripForSpacing(spacing),contacts:handles},{leftHanded,scale,width,height,restSpan:REST_SPACING,closeSpan:CLOSED_SPACING});
+}
+
 export function positionTool(kind, handles, model, previousAngle=model.angle) {
+  if(usesScabTweezers(kind)){
+    const pose=createToolGesture(model.leftHanded).pose(...handles,model);
+    return fromTweezersPose(kind,pose,model);
+  }
   const [a,b]=handles, center=mid(a,b);
   const vx=b.x-a.x, vy=b.y-a.y, span=Math.hypot(vx,vy);
   let angle=span>3 ? Math.atan2(vx,-vy) : previousAngle;
@@ -12,7 +45,7 @@ export function positionTool(kind, handles, model, previousAngle=model.angle) {
   const ax=Math.cos(angle), ay=Math.sin(angle), nx=-ay, ny=ax;
   const x=center.x-ax*model.reach, y=center.y-ay*model.reach;
   const opening=clamp((span-model.closeSpan)/(model.restSpan-model.closeSpan),0,1.5);
-  const gap=opening*(kind==='hair'?12:21)*model.scale;
+  const gap=opening*12*model.scale;
   const sign=(a.x-center.x)*nx+(a.y-center.y)*ny<0?-1:1;
   const jawTips=[point(x+sign*nx*gap/2,y+sign*ny*gap/2),point(x-sign*nx*gap/2,y-sign*ny*gap/2)];
   return {...model,kind,x,y,angle,gap,span,handles,jawTips,center};
@@ -33,8 +66,9 @@ export function getIdleTool(kind,width,height,target,leftHanded=false) {
     const half=27*scale;
     return positionPads([point(x-half,y),point(x+half,y)],{kind,scale,angle:Math.PI/2});
   }
-  const restSpan=(kind==='hair'?63:76)*scale, closeSpan=restSpan*.56;
-  const reach=Math.min((kind==='hair'?91:102)*scale, Math.min(width,height)*.32);
+  if(usesScabTweezers(kind))return restingTweezers(kind,width,height,{x,y},leftHanded,scale);
+  const restSpan=63*scale, closeSpan=restSpan*.56;
+  const reach=Math.min(91*scale, Math.min(width,height)*.32);
   const preferred=leftHanded?Math.PI*.77:Math.PI*.23;
   // Pick the nearest comfortable orientation with room behind both handles.
   const candidates=[preferred, Math.PI-preferred, -preferred, preferred-Math.PI];
@@ -53,6 +87,8 @@ export function getIdleTool(kind,width,height,target,leftHanded=false) {
 
 export function shiftTool(tool,dx,dy) {
   const handles=tool.handles.map(p=>point(p.x+dx,p.y+dy));
+  if(usesScabTweezers(tool.kind))return fromTweezersPose(tool.kind,
+    {...tool,x:tool.x+dx,y:tool.y+dy,contacts:handles},tool);
   return tool.kind==='pimple' ? positionPads(handles,tool) : positionTool(tool.kind,handles,tool);
 }
 
@@ -76,10 +112,11 @@ function metalBand(ctx,path,start,end,width,color,shadow=false) {
 
 export function drawActivityTool(ctx,tool,kind=tool?.kind) {
   if(!tool||kind==='pimple') return;
+  if(usesScabTweezers(kind)){drawTweezers(ctx,tool);return;}
   const {angle,scale:s,reach,handles,jawTips}=tool;
   const ax=Math.cos(angle),ay=Math.sin(angle),nx=-ay,ny=ax;
   const tail=point(tool.center.x+ax*reach*.56,tool.center.y+ay*reach*.56);
-  const flat=kind==='hair';
+
   ctx.save();
   for(let i=0;i<2;i++){
     const sign=i===0?1:-1,h=handles[i],j=jawTips[i];
@@ -91,7 +128,7 @@ export function drawActivityTool(ctx,tool,kind=tool?.kind) {
     const joint=point(tail.x+nx*sign*2*s,tail.y+ny*sign*2*s);
     rail.quadraticCurveTo(bend.x,bend.y,joint.x,joint.y);
     rail.lineTo(tail.x+ax*13*s,tail.y+ay*13*s);
-    const width=(flat?9.4:6.3)*s;
+    const width=9.4*s;
     const outside=point(h.x+nx*sign*width/2,h.y+ny*sign*width/2);
     const inside=point(h.x-nx*sign*width/2,h.y-ny*sign*width/2);
     metalBand(ctx,rail,outside,inside,width+1.1*s,[[0,'#55595a'],[1,'#535557']],true);
@@ -107,10 +144,10 @@ export function drawActivityTool(ctx,tool,kind=tool?.kind) {
     metalBand(ctx,rail,jawEnd,tail,.92*s,[[0,'#74797b'],[.46,'#52585b'],[.76,'#919596'],[1,'#686e70']]);
     ctx.restore();
     const jaw=new Path2D();
-    const bevel=flat?4.1*s:1*s;
+    const bevel=4.1*s;
     // A plucker has flat, skin-parallel contact faces, visibly distinct from
     // the fine, tapering surgical tweezers used for flakes and fibers.
-    const tx=flat?1:nx,ty=flat?0:ny;
+    const tx=1,ty=0;
     jaw.moveTo(j.x-tx*bevel,j.y-ty*bevel);
     jaw.lineTo(j.x+tx*bevel,j.y+ty*bevel);
     jaw.lineTo(jawEnd.x+nx*width*.48,jawEnd.y+ny*width*.48);
@@ -121,10 +158,8 @@ export function drawActivityTool(ctx,tool,kind=tool?.kind) {
     polish.addColorStop(.52,'#a2abaa');polish.addColorStop(1,'#d7dbd6');
     ctx.fillStyle=polish;ctx.fill(jaw);
     ctx.strokeStyle='#686d69';ctx.lineWidth=.7*s;ctx.stroke(jaw);
-    if(flat){
-      ctx.beginPath();ctx.moveTo(j.x-bevel,j.y);ctx.lineTo(j.x+bevel,j.y);
-      ctx.strokeStyle='#eff0e9';ctx.lineWidth=1.3*s;ctx.stroke();
-    }
+    ctx.beginPath();ctx.moveTo(j.x-bevel,j.y);ctx.lineTo(j.x+bevel,j.y);
+    ctx.strokeStyle='#eff0e9';ctx.lineWidth=1.3*s;ctx.stroke();
     // Fine grip ridges mark precisely the two patches the fingers manipulate.
     for(let k=-4;k<=4;k++){
       const px=h.x+ax*k*2.45*s,py=h.y+ay*k*2.45*s;

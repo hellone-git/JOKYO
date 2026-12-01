@@ -1,5 +1,7 @@
+import {createEarField,drawEarCoat,prepareEarCoat} from './ear-camera.js';
+import {createPimpleArt,drawExtrudedCore} from './pimple-art.js';
 import { createNailField, drawNailDrawerPiece, legacyNailStage } from './activity-nail.js';
-import {createHairField, drawHairSpecimen, hairHitDistance, hairPoint, hairRootRatio} from './activity-hair.js';
+import {createHairField, drawHairSpecimen, hairHitDistance, hairPhotoLayout, hairPoint, hairRootRatio} from './activity-hair.js';
 import { waxPose, waxHitDistance, waxLift, drawWaxContact } from './activity-ear.js';
 import { drawActivityTool } from './activity-tool.js';
 import { ACTIVITY_STAGES } from './activity-stages.js';
@@ -25,7 +27,10 @@ const anatomy = {
 };
 
 function photo(kind, suffix = 'base') {
-  const url = './assets/' + kind + '-' + suffix + '.webp';
+  return photoURL('./assets/' + kind + '-' + suffix + '.webp');
+}
+
+function photoURL(url) {
   if (!assets.has(url)) {
     const request = new Promise((resolve, reject) => {
       const image = new Image();
@@ -174,6 +179,7 @@ function drawLegacyPiece(ctx, piece, width, height) {
 // in the jaws and in the drawer. Old unnumbered sessions retain their artwork.
 const materialPhotos=new Map();
 export async function prepareActivityPieces(kind) {
+  if(kind==='ear')await Promise.all(['dry','wet'].map(type=>prepareEarCoat(type,t=>photo('ear','coat-'+t))));
   if(kind==='ear'||kind==='nail'||kind==='hair')materialPhotos.set(kind,await photo(kind,'materials'));
 }
 const nailCells={straight:0,spread:1,fluff:2,grime:3,crumb:3,hangnail:4,sheet:5};
@@ -203,6 +209,7 @@ export function drawActivityPiece(ctx,piece,width,height) {
   if(kind==='nail'&&piece.nailProfile&&materialPhotos.has('nail')) {
     return drawNailDrawerPiece(ctx,piece,mark || legacyNailStage.targets[0],materialPhotos.get('nail'),width,height);
   }
+  if(kind==='ear'&&mark?.coatBand!=null)return drawEarCoat(ctx,mark,width,height,variant);
   if(!mark||kind==='pimple')return drawLegacyPiece(ctx,piece,width,height);
   if(kind==='hair') {
     const atlas=materialPhotos.get('hair');
@@ -258,21 +265,36 @@ function skinPatch(background, mark) {
 }
 
 export async function createActivityArt(kind,canvas,stage) {
+  if(kind==='ear') {
+    // Existing unnumbered saves have exactly three flake indices.
+    const entryWall=[[.32,.65],[.28,.52],[.43,.70]];
+    const original=stage || {kind,targets:anatomy.ear.marks.map((m,i)=>({...m,
+      x:entryWall[i][0],y:entryWall[i][1],plane:'entry',depth:.52,material:'dry'}))};
+    const [outer,entry,canal]=await Promise.all([photo('ear','outer'),photo('ear','entry'),
+      photo('ear','canal'),prepareActivityPieces('ear')]);
+    return createEarField(canvas,original,{outer,entry,canal},drawActivityPiece,drawActivityTool);
+  }
   if(kind==='nail') {
     const [background,atlas]=await Promise.all([photo('nail'),photo('nail','materials')]);
     return createNailField(canvas,stage || legacyNailStage,background,atlas,drawActivityTool);
   }
   if(kind==='pimple'&&stage) {
-    const {createPimpleArt}=await import('./pimple-art.js');
     return createPimpleArt(canvas,stage);
   }
   const scene=stage?{focus:stage.focus,marks:stage.targets.map(m=>({...m,u:m.x,v:m.y}))}:anatomy[kind];
   if(!scene) throw new Error('対象のコンテンツが見つかりません');
   const [,background,pads]=await Promise.all([(stage||kind==='hair')?prepareActivityPieces(kind):null,
-    photo(kind,stage?.image.endsWith('/ear-canal.webp')?'canal':'base'),kind==='pimple'?
+    stage ? photoURL(stage.image) : photo(kind),kind==='pimple'?
     Promise.all([photo('pimple','thumb'),photo('pimple','index')]):null]);
   const ctx=canvas.getContext('2d');
   const hair=kind==='hair' ? createHairField(background,materialPhotos.get('hair'),scene.marks) : null;
+  // The portrait is drawn exactly once in wide or short viewports. A small
+  // color sample fills the surrounding margins without duplicating anatomy.
+  const hairBackdrop=hair && stage?.hairFrame ? document.createElement('canvas') : null;
+  if(hairBackdrop) {
+    hairBackdrop.width=8;hairBackdrop.height=10;
+    hairBackdrop.getContext('2d').drawImage(background,0,0,8,10);
+  }
   const patches=kind==='pimple'?scene.marks.map(m=>skinPatch(background,m)):[];
   let width=1,height=1,ratio=1,zoom=1,sizing=1,left=0,top=0,targets=[];
 
@@ -282,19 +304,24 @@ export async function createActivityArt(kind,canvas,stage) {
     if(targets.length&&w===width&&h===height&&ratio===dpr)return;
     width=w;height=h;ratio=dpr;
     canvas.width=Math.round(w*dpr);canvas.height=Math.round(h*dpr);
-    zoom=Math.max(w/background.width,h/background.height);
-    // A tall phone must still show the whole rim and nail corners. When the
-    // cover crop would hide a spot, give the working field a little more room.
-    if(stage) {
-      const margin=Math.min(46,Math.min(w,h)*.12);
-      const spanX={ear:.60,hair:.43}[kind];
-      const spanY={ear:.47,hair:.46}[kind];
-      zoom=Math.min(zoom,(w-2*margin)/(background.width*spanX),
-        (h-2*margin)/(background.height*spanY));
+    if(hairBackdrop) {
+      ({zoom,left,top}=hairPhotoLayout(background,w,h,stage.hairFrame));
+    } else {
+      zoom=Math.max(w/background.width,h/background.height);
+      // A tall phone must still show the whole rim and nail corners. When the
+      // cover crop would hide a spot, give the working field a little more room.
+      if(stage) {
+        const margin=Math.min(46,Math.min(w,h)*.12);
+        const spanX={ear:.60,hair:.43}[kind];
+        const spanY={ear:.47,hair:.46}[kind];
+        zoom=Math.min(zoom,(w-2*margin)/(background.width*spanX),
+          (h-2*margin)/(background.height*spanY));
+      }
+      const imageW=zoom*background.width,imageH=zoom*background.height;
+      left=(w-imageW)/2;
+      top=imageH>=h?clamp(h*.52-imageH*scene.focus,h-imageH,0):(h-imageH)/2;
     }
     const imageW=zoom*background.width,imageH=zoom*background.height;
-    left=(w-imageW)/2;
-    top=imageH>=h?clamp(h*.52-imageH*scene.focus,h-imageH,0):(h-imageH)/2;
     sizing=clamp(Math.min(w,h)/380,.72,1.75);
     targets=scene.marks.map(m=>({
       x:(left+m.u*imageW)/width, y:(top+m.v*imageH)/height,
@@ -354,7 +381,7 @@ export async function createActivityArt(kind,canvas,stage) {
         ellipse(ctx,rx,ry,r,r*.8,radial(ctx,rx,ry,r,[[0,'rgba(108,70,50,.40)'],[1,'rgba(108,70,50,0)']]));
         return;
       }
-      const pressure=clamp(a?.grip||0,0,1),exposed=clamp(a?.exposed??p/.64,0,1);
+      const pressure=clamp(a?.grip||0,0,1),exposed=clamp(frame.core?.index===i?frame.core.fraction:a?.exposed??p,0,1);
       if(pressure)skinShift(i,rx,ry,0,-2*u*pressure,1-.16*pressure,1+.10*pressure);
       pressBump(ctx,rx,ry,m.w*u,pressure,exposed);
       return;
@@ -388,26 +415,32 @@ export async function createActivityArt(kind,canvas,stage) {
   function drawLegacyCore(frame) {
     const i=0,a=frame.active?.index===i?frame.active:null;
     if(frame.collected?.[i]||a?.detached)return;
-    const exposed=clamp(a?.exposed??(frame.progress?.[i]||0)/.64,0,1);
-    if(exposed<=.01)return;
-    const pore=targets[i],h=(2+14*exposed)*sizing,angle=-.13;
-    pieceAt(i,pore.x*width+Math.sin(angle)*h*.43,pore.y*height-Math.cos(angle)*h*.43,
-      (3+6*exposed)*sizing,h,angle);
+    const exposed=clamp(frame.core?.index===i?frame.core.fraction:a?.exposed??frame.progress?.[i]??0,0,1);
+    const pore=targets[i];
+    drawExtrudedCore(ctx,pore.x*width,pore.y*height,exposed,sizing,i);
   }
   function draw(frame={}) {
     resize();
     ctx.setTransform(ratio,0,0,ratio,0,0);
     const photoW=background.width*zoom,photoH=background.height*zoom;
-    // Fill only the photographic margins: reflect the outer, nontarget texture
-    // if fitting the full touchable field leaves an extremely tall or wide bar.
-    const startCol=Math.floor(-left/photoW),endCol=Math.ceil((width-left)/photoW);
-    const startRow=Math.floor(-top/photoH),endRow=Math.ceil((height-top)/photoH);
-    for(let row=startRow;row<endRow;row++){
-      for(let col=startCol;col<endCol;col++){
-        const flipX=Math.abs(col)%2,flipY=Math.abs(row)%2;
-        ctx.save();ctx.translate(left+(col+flipX)*photoW,top+(row+flipY)*photoH);
-        ctx.scale(flipX?-1:1,flipY?-1:1);
-        ctx.drawImage(background,0,0,photoW,photoH);ctx.restore();
+    if(hairBackdrop) {
+      if(photoW<width-.01 || photoH<height-.01) {
+        ctx.drawImage(hairBackdrop,0,0,width,height);
+        ctx.fillStyle='rgba(31,27,25,.68)';ctx.fillRect(0,0,width,height);
+      }
+      ctx.drawImage(background,left,top,photoW,photoH);
+    } else {
+      // Fill only the photographic margins: reflect the outer, nontarget texture
+      // if fitting the full touchable field leaves an extremely tall or wide bar.
+      const startCol=Math.floor(-left/photoW),endCol=Math.ceil((width-left)/photoW);
+      const startRow=Math.floor(-top/photoH),endRow=Math.ceil((height-top)/photoH);
+      for(let row=startRow;row<endRow;row++){
+        for(let col=startCol;col<endCol;col++){
+          const flipX=Math.abs(col)%2,flipY=Math.abs(row)%2;
+          ctx.save();ctx.translate(left+(col+flipX)*photoW,top+(row+flipY)*photoH);
+          ctx.scale(flipX?-1:1,flipY?-1:1);
+          ctx.drawImage(background,0,0,photoW,photoH);ctx.restore();
+        }
       }
     }
     if(hair){

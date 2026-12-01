@@ -6,10 +6,10 @@ import { startActivity } from './activity-play.js';
 import { ACTIVITY_STAGES } from './activity-stages.js';
 
 const activities = [
-  {kind:'ear', name:'耳垢', method:'ピンセット', instruction:'耳垢をつまみ、壁から離す向きに引き続けると、縁から少しずつ剥がれます。', complete:'耳垢を取り終えました'},
+  {kind:'ear', name:'耳垢', method:'ピンセット', instruction:'画面下のバーで耳の外側から奥へ進みます。見つけた耳垢をつまみ、壁から離す向きに引いてください。', complete:'耳垢を取り終えました'},
   {kind:'nail', name:'爪の間のゴミ', method:'ピンセット', instruction:'爪の下に透けて見えるゴミは、爪先から出ている部分をつまんで引き出します。', complete:'爪の間のゴミが取れました'},
   {kind:'hair', name:'生えかけの毛', method:'毛抜き', instruction:'短い毛を一本ずつつまみ、生えている向きに引き抜きます。', complete:'毛をすべて抜きました'},
-  {kind:'pimple', name:'白ニキビ', method:'指', instruction:'画面の好きな位置に2本指を置き、画面の指先で白ニキビを左右から押します。芯がある程度出ると自動で取れます。', complete:'白い芯を取り終えました'}
+  {kind:'pimple', name:'白ニキビ', method:'指', instruction:'画面の好きな位置に2本指を置き、画面の指先で白ニキビを左右から押します。芯が根元まで出ると自動で取れます。硬い芯は、指をゆるめて押し直してください。', complete:'白い芯を取り終えました'}
 ];
 
 const app = document.querySelector('#app');
@@ -193,16 +193,19 @@ function playActivity(activity, stage) {
   const key = renderKey;
   const run = store.resumeStage(id) || store.startStage(id);
   const saved = store.state.plays[id];
-  const tutorial = 'tools-v25-' + kind;
+  const tutorial = (kind === 'hair' ? 'tools-v25-' : 'tools-v29-') + kind;
   const abort = new AbortController();
   let controller, resetOpen = false;
   app.innerHTML = `<section class="play-shell"><header class="play-bar">
     <button id="back" type="button">戻る</button><h1>${stage ? stageNumber(stage.id) + '　' : ''}${name}</h1><button id="reset" type="button">リセット</button></header>
     <div class="play-field"><canvas aria-label="${name}を${activity.method}で取る"></canvas>
     ${kind === 'pimple' && stage ? '<button id="overview" class="face-overview" type="button" hidden>顔全体</button>' : ''}
-    <p class="guide-hint activity-hint" role="status">読み込み中…</p></div></section>`;
+    <p class="guide-hint activity-hint" role="status">読み込み中…</p></div>
+    ${kind==='ear'?'<div class="ear-depth"><span>外側</span><div class="ear-depth-track"><input id="ear-depth" type="range" min="0" max="100" step="1" value="0" aria-label="耳の奥行き" aria-describedby="ear-marks-help" disabled><div class="ear-depth-marks" aria-hidden="true"></div></div><span>奥</span><span class="ear-sr" id="ear-marks-help">目印は耳垢が残っている深さです。</span></div>':''}</section>`;
   const field = app.querySelector('.play-field'), hint = field.querySelector('.activity-hint');
   const overview = field.querySelector('#overview');
+  const depth=app.querySelector('#ear-depth'),ticks=app.querySelector('.ear-depth-marks');
+  if(depth)depth.oninput=()=>controller?.setDepth(Number(depth.value)/100);
   if (overview) overview.onclick = () => controller?.backToOverview();
   app.querySelector('#back').onclick = () => closeScreen(kind);
   app.querySelector('#reset').onclick = () => {
@@ -222,6 +225,19 @@ function playActivity(activity, stage) {
     showGuide:!store.state.tutorials[tutorial],
     onGuideSeen() { if (key === renderKey) store.markTutorial(tutorial); },
     onViewChange(view) { if (overview && key === renderKey) overview.hidden = view !== 'detail'; },
+    onDepthChange(value,remaining) {
+      if(key!==renderKey||!depth)return;
+      depth.value=String(Math.round(value*100));
+      const region=value<.30?'外耳':value<.68?'耳の入口':'外耳道の奥';
+      depth.setAttribute('aria-valuetext',region+'、'+depth.value+'パーセント');
+      const depths=[...new Set(remaining.map(at=>Math.round(at*100)))].sort((a,b)=>a-b);
+      if(ticks.dataset.positions!==depths.join(',')){
+        ticks.dataset.positions=depths.join(',');
+        ticks.replaceChildren(...depths.map(at=>{
+          const mark=document.createElement('i');mark.style.left=at+'%';return mark;
+        }));
+      }
+    },
     onStatus(message) { if (key === renderKey) hint.textContent = message; },
     onSave(snapshot, fragments) {
       if (key === renderKey) store.savePlay(id, snapshot, fragments, run);
@@ -230,6 +246,7 @@ function playActivity(activity, stage) {
       if (key !== renderKey || field.querySelector('.completion')) return;
       hint.hidden = true;
       if (overview) overview.hidden = true;
+      if(depth)depth.disabled=true;
       const card = document.createElement('section');
       card.className = 'completion';
       card.setAttribute('role','status');
@@ -246,6 +263,7 @@ function playActivity(activity, stage) {
     if (key !== renderKey || abort.signal.aborted) instance?.destroy();
     else {
       controller = instance;
+      if(depth&&!field.querySelector('.completion'))depth.disabled=false;
       if (resetOpen) controller?.pause();
     }
   }).catch(error => {

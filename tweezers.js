@@ -29,6 +29,11 @@ export function createToolGesture(leftHanded=false) {
   const direction=leftHanded?1:-1;
   let openingOffset=null;
   function reset() { openingOffset=null; }
+  // A digitizer can replace two closed contacts with one and later report
+  // them farther apart. Continue the existing spring opening at reattachment.
+  function resume(rawSpan, spacing) {
+    openingOffset=spacing<=CLOSED_SPACING ? Math.max(0,rawSpan-CLOSED_SPACING) : rawSpan-spacing;
+  }
   function pose(a,b,bounds) {
     const rawSpacing=Math.hypot(b.x-a.x,b.y-a.y);
     // Calibrate only when the initial finger spacing is wider than the spring.
@@ -44,7 +49,42 @@ export function createToolGesture(leftHanded=false) {
     return {x:x+direction*offset,y:y-offset,midX,midY,spacing,rawSpacing,reach:offset/Math.SQRT1_2,
             rotation:direction*Math.PI/4,grip:gripForSpacing(spacing),contacts:[a,b]};
   }
-  return {pose,reset};
+  return {pose,reset,resume};
+}
+
+// Aim from the planted fingertip during an asymmetric pinch. The accumulated
+// offset stays in place on the next pull, as in the original scab instrument.
+export function createTweezersControl(leftHanded=false) {
+  const gesture=createToolGesture(leftHanded);
+  let last=null, pivot=0, openingAt=0, aimX=0, aimY=0, offsetX=0, offsetY=0;
+  function pose(a,b,bounds){
+    const span=Math.hypot(b.x-a.x,b.y-a.y);
+    if(last){
+      const ax=a.x-last.a.x,ay=a.y-last.a.y,bx=b.x-last.b.x,by=b.y-last.b.y;
+      const da=Math.hypot(ax,ay),db=Math.hypot(bx,by),max=Math.max(da,db);
+      if(!pivot && last.spacing>CLOSED_SPACING && last.span-span>.45*max && Math.min(da,db)<.32*max){
+        pivot=da<db?1:-1;openingAt=last.span;
+      }
+      if(pivot){
+        aimX+=pivot*(ax-bx)/2;aimY+=pivot*(ay-by)/2;
+        if(span>=openingAt)pivot=0;
+      }
+    }
+    const shifted=p=>({x:p.x+aimX,y:p.y+aimY});
+    const next=gesture.pose(shifted(a),shifted(b),bounds);
+    last={a:{x:a.x,y:a.y},b:{x:b.x,y:b.y},span,spacing:next.spacing};
+    return {...next,x:next.x+offsetX,y:next.y+offsetY,contacts:[a,b]};
+  }
+  function start(a,b,bounds,previous){
+    last=null;pivot=0;aimX=0;aimY=0;offsetX=0;offsetY=0;
+    if(previous)gesture.resume(Math.hypot(a.x-b.x,a.y-b.y),previous.spacing);
+    else gesture.reset();
+    const first=pose(a,b,bounds);
+    if(!previous)return first;
+    offsetX=previous.x-first.x;offsetY=previous.y-first.y;
+    return {...first,x:previous.x,y:previous.y};
+  }
+  return {start,pose};
 }
 
 export function toolPose(a,b,bounds) {

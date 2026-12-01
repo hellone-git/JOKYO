@@ -24,6 +24,20 @@ export function hairReleasePose(pop,now,freeX,freeY) {
     alpha:1-smooth((age-283)/77)};
 }
 const clamp=(n,a,b)=>Math.max(a,Math.min(b,n));
+// Fit the photographed anatomical landmarks and working skin into the
+// viewport, with room around the outer follicles for the jaw.
+export function hairPhotoLayout(image,width,height,frame) {
+  const [x0,y0,x1,y1]=frame;
+  const margin=Math.min(38,Math.min(width,height)*.074);
+  const zoom=Math.min(Math.max(width/image.width,height/image.height),
+    (width-2*margin)/(image.width*(x1-x0)),(height-2*margin)/(image.height*(y1-y0)));
+  function axis(view,extent,center) {
+    return extent<=view ? (view-extent)/2 : clamp(view/2-center*extent,view-extent,0);
+  }
+  return {zoom,left:axis(width,image.width*zoom,(x0+x1)/2),
+    top:axis(height,image.height*zoom,(y0+y1)/2)};
+}
+
 const materials = {
   dark: {cell:0,width:15,spine:[0,-.003,0,-.002,-.005,-.010,-.015,-.021,-.028,-.033,-.039,-.041,-.041,-.039,-.032,-.019,0]},
   coarse: {cell:1,width:26,spine:[0,-.003,-.003,-.004,-.006,-.008,-.008,-.009,-.010,-.013,-.016,-.017,-.019,-.015,-.011,-.008,0]},

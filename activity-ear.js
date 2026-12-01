@@ -33,6 +33,7 @@ export function waxHitDistance(pose,tip,chipped,scale) {
 // moves only as its contact area lets go, not by that entire input distance.
 // Each pair is [fraction of required travel, fraction of surface released].
 const dryPeel = [[0,0],[.17,.022],[.32,.32],[.61,.63],[.73,.66],[1,1]];
+const strongWetPeel = [[0,0],[.27,.016],[.38,.28],[.53,.31],[.65,.57],[.82,.61],[.94,.86],[1,1]];
 const wetPeel = [[0,0],[.23,.018],[.39,.30],[.52,.33],[.67,.62],[.80,.65],[.92,.88],[1,1]];
 
 function interpolateWaxCurve(curve, value, axis) {
@@ -47,7 +48,7 @@ function interpolateWaxCurve(curve, value, axis) {
 
 export function waxPeelProgress(mark, base, outward, side, scale) {
   if(outward<=0)return base;
-  const wet=mark.material==='wet',curve=wet?wetPeel:dryPeel;
+  const wet=mark.material==='wet',curve=wet?(mark.tenacious?strongWetPeel:wetPeel):dryPeel;
   const area=Math.sqrt((mark.w||32)*(mark.h||18));
   const required=(wet?80:60)*scale*Math.min(1.17,.90+area/210);
   const alignment=outward/Math.hypot(outward,side);
