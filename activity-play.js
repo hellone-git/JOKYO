@@ -11,7 +11,7 @@ const midpoint=(a,b)=>({x:(a.x+b.x)/2,y:(a.y+b.y)/2});
 const plus=(a,dx,dy)=>({x:a.x+dx,y:a.y+dy});
 
 const OLD_PRESS_PHASE=.64;
-const FULL_CORE_HOLD_MS=180;
+const CORE_FADE_MS=1000;
 const idleCue = {
   ear: '耳垢にピンセットの先を合わせ、持ち手の2本指を寄せてください。',
   nail: '2本指で持ち手を動かし、ピンセットの先で爪の端のゴミを挟んでください。',
@@ -140,6 +140,9 @@ export async function startActivity({
     if (stage) snapshot.level=stage.id;
     if (hasOverview) snapshot.selectedIndex=focusIndex;
     if (kind === 'pimple') snapshot.whiteheadVersion=2;
+    if (expressing && expressing.fadeElapsed!==null) {
+      snapshot.coreFade={index:expressing.index,elapsed:expressing.fadeElapsed};
+    }
     if (kind === 'ear') snapshot.chipped=[...chipped];
     if (hasDepth) snapshot.depth=art.depth;
     if (pending) snapshot.pendingChip = {fragment:{...pending}};
@@ -368,13 +371,13 @@ export async function startActivity({
     if(stage){fragment.level=stage.id;fragment.material=material(index);}
     return fragment;
   }
-  function express(index,from) {
+  function express(index,from,fadeElapsed=null) {
     if(hasOverview&&focusIndex!==index)focus(index,false);
     const burst=stage?.targets[index]?.pimpleType==='overfull';
-    expressing={index,burst,from,lastFrame:null,elapsed:0,fullTime:0,showedFull:false};
+    expressing={index,burst,from,lastFrame:null,elapsed:0,fadeElapsed};
     markProgress(index,1);
     save();
-    fx('break',burst?15:8);
+    if(from<1)fx('break',burst?15:8);
     say(burst?'軽く押すと、芯が飛び出しました。':'芯が根元まで押し出されています。');
     requestPaint();
   }
@@ -420,7 +423,7 @@ export async function startActivity({
     if(hasOverview)focus(null,false);
     save([fragment]);
     const ready=progress.findIndex((p,i)=>p>=1&&!collected[i]);
-    if(ready>=0){express(ready,.85);return;}
+    if(ready>=0){express(ready,1);return;}
     if(!collected.every(Boolean))say('芯が取れました。次の白ニキビを選んでください。');
     announceDone();requestPaint();
   }
@@ -481,9 +484,11 @@ export async function startActivity({
     }
   }
   function update(now=performance.now()) {
-    if(paused||disposed||finished||expressing||!contacts.size||!binding)return;
+    if(paused||disposed||finished||!contacts.size||!binding)return;
     const priorPads=tool?.padTips;
     moveTool(now);
+    // The fingers can move independently while the released core stays at its pore.
+    if(expressing)return;
     const touches=samples(), mouse=touches[0]?.mouse;
     // Opening or translating horizontally cannot newly express the core.
     // A real converging movement of the displayed, opposed tips is required.
@@ -545,10 +550,10 @@ export async function startActivity({
     }
     settle();active=null;binding=null;mousePress=null;jawsClosed=false;
     if(hadDetached && hasOverview)focus(null);
-    else if(kind==='pimple'){if(!expressing){tool=null;ensureTool();}}
+    else if(kind==='pimple'){tool=null;ensureTool();}
     else if(tool)tool=getIdleTool(kind,rect.width,rect.height,tool,leftHanded);
     if(dirty)save();
-    if(!collected.every(Boolean)){
+    if(!expressing && !collected.every(Boolean)){
       if(chipOnly)say('欠けた薄片を引き出しに入れました。残った縁をつまみ直してください。');
       else if(hadDetached && !hasOverview)say('引き出しに入れました。残りをつまんでください。');
       else idle();
@@ -561,6 +566,13 @@ export async function startActivity({
     for(const id of ids)if(canvas.hasPointerCapture?.(id))canvas.releasePointerCapture(id);
   }
   function resetInput() {clearContacts();tap=null;release();}
+  function interruptInput() {
+    if(expressing){
+      expressing.lastFrame=null;
+      if(expressing.fadeElapsed!==null)dirty=true;
+    }
+    resetInput();
+  }
   function backToOverview() {
     if(!hasOverview||focusIndex===null||disposed)return false;
     if(expressing)return true;
@@ -577,7 +589,7 @@ export async function startActivity({
     return index;
   }
   function down(e) {
-    if(paused||finished||expressing||contacts.has(e.pointerId)||contacts.size>=2||(e.pointerType!=='touch'&&e.button!==0))return;
+    if(paused||finished||contacts.has(e.pointerId)||contacts.size>=2||(e.pointerType!=='touch'&&e.button!==0))return;
     e.preventDefault();
     contacts.set(e.pointerId,e);
     try{canvas.setPointerCapture(e.pointerId);}catch{}
@@ -702,18 +714,19 @@ export async function startActivity({
     let core=null;
     if(expressing){
       const e=expressing;
-      // A suspended tab or dropped frame must not skip the visibly free core.
-      const dt=e.lastFrame===null ? 0 : clamp(now-e.lastFrame,0,48);
-      e.lastFrame=now;e.elapsed+=dt;
+      const dt=e.lastFrame===null ? 0 : Math.max(0,now-e.lastFrame);
+      e.lastFrame=now;
+      e.elapsed+=dt;
       const t=clamp(e.elapsed/(e.burst?95:160));
-      const fraction=e.from+(1-e.from)*(1-(1-t)**2);
-      if(e.showedFull)e.fullTime+=dt;
-      e.showedFull=t===1;
-      core={index:e.index,fraction,burst:e.burst};
+      const fraction=t===1 ? 1 : e.from+(1-e.from)*(1-(1-t)**2);
+      // Start the clock on the first frame that actually shows the whole core.
+      if(e.fadeElapsed!==null)e.fadeElapsed=Math.min(CORE_FADE_MS,e.fadeElapsed+dt);
+      else if(fraction===1)e.fadeElapsed=0;
+      core={index:e.index,fraction,burst:e.burst,opacity:1-(e.fadeElapsed??0)/CORE_FADE_MS};
     }
     art.draw({progress,collected,chipped,active:held,core,tool:visibleTool,hairPops,focusIndex,leftHanded,time:now});
     if(expressing){
-      if(expressing.fullTime>=FULL_CORE_HOLD_MS)finishExpression();
+      if(expressing.fadeElapsed===CORE_FADE_MS)finishExpression();
       else requestPaint();
     }
     if(hairPops.size)requestPaint();
@@ -731,7 +744,7 @@ export async function startActivity({
   function pause() {
     if (disposed || paused) return;
     paused=true;
-    resetInput();
+    interruptInput();
     if (paintId) cancelAnimationFrame(paintId);
     paintId=0;
   }
@@ -743,7 +756,7 @@ export async function startActivity({
   function destroy() {
     if (disposed) return;
     disposed=true;
-    resetInput();
+    interruptInput();
     listeners.abort();
     observer?.disconnect();
     if (paintId) cancelAnimationFrame(paintId);
@@ -765,9 +778,9 @@ export async function startActivity({
   listen(canvas,'pointermove',move);
   for (const type of ['pointerup','pointercancel','lostpointercapture']) listen(canvas,type,up);
   listen(canvas,'contextmenu',e => e.preventDefault());
-  listen(window,'blur',resetInput);
-  listen(window,'pagehide',resetInput);
-  listen(document,'visibilitychange',() => { if (document.hidden) resetInput(); else requestPaint(); });
+  listen(window,'blur',interruptInput);
+  listen(window,'pagehide',interruptInput);
+  listen(document,'visibilitychange',() => { if (document.hidden) interruptInput(); else requestPaint(); });
   listen(window,'resize',resize);
   const observer=typeof ResizeObserver === 'function' ? new ResizeObserver(resize) : null;
   observer?.observe(canvas);
@@ -780,7 +793,11 @@ export async function startActivity({
     // A completed, uncollected core resumes its visible finish before the
     // atomic collection transaction. Partly expressed cores retain their length.
     const ready=progress.findIndex((p,i)=>!collected[i]&&p>=1);
-    if(ready>=0)express(ready,.85);
+    if(ready>=0){
+      const fade=saved.coreFade;
+      const elapsed=fade?.index===ready && Number.isFinite(fade.elapsed)?clamp(fade.elapsed,0,CORE_FADE_MS):0;
+      express(ready,1,elapsed);
+    }
     if(oldPressure){dirty=true;save();}
   }
   reportDepth();

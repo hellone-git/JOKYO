@@ -385,7 +385,7 @@ export async function createActivityArt(kind,canvas,stage) {
     const rx=t.x*width,ry=t.y*height, chipped=kind==='ear'&&!!frame.chipped?.[i];
     const pos=frame.tool && a ? frame.tool : a?{x:a.x*width,y:a.y*height}:null;
     if(kind==='pimple') {
-      if(frame.collected?.[i]||a?.detached) {
+      if(frame.collected?.[i]||a?.detached||(frame.core?.index===i && frame.core.fraction===1)) {
         const r=2.4*u;
         ellipse(ctx,rx,ry,r,r*.8,radial(ctx,rx,ry,r,[[0,'rgba(108,70,50,.40)'],[1,'rgba(108,70,50,0)']]));
         return;
@@ -426,7 +426,7 @@ export async function createActivityArt(kind,canvas,stage) {
     if(frame.collected?.[i]||a?.detached)return;
     const exposed=clamp(frame.core?.index===i?frame.core.fraction:a?.exposed??frame.progress?.[i]??0,0,1);
     const pore=targets[i];
-    drawExtrudedCore(ctx,pore.x*width,pore.y*height,exposed,sizing,i);
+    drawExtrudedCore(ctx,pore.x*width,pore.y*height,exposed,sizing,i,false,frame.core?.opacity);
   }
   function draw(frame={}) {
     resize();
