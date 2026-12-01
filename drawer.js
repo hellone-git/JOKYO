@@ -1,6 +1,7 @@
 import { STAGES } from './stages.js';
 import { detailedCrust, crustDepthPx, drawCrustStack, prepareCrustRelief } from './crust-relief.js';
-import { drawActivityPiece } from './activity-art.js';
+import { drawActivityPiece, prepareActivityPieces } from './activity-art.js';
+import { ACTIVITY_STAGES } from './activity-stages.js';
 
 const stageById = new Map(STAGES.map(stage => [stage.id, stage]));
 const zoomLevels = [0.5, 0.75, 1, 1.5, 2, 3, 4];
@@ -10,6 +11,17 @@ const textureCache = new Map();
 const specimenSizes = new Map([
   ['ear', [36, 25]], ['nail', [36, 18]], ['hair', [9, 38]], ['pimple', [12, 17]]
 ]);
+function specimenBounds(piece) {
+  const standard = specimenSizes.get(piece.kind);
+  if (!standard) return;
+  const original = ACTIVITY_STAGES[piece.kind]?.[piece.level-1]?.targets[piece.index];
+  if (!original || piece.kind === 'pimple') return standard;
+  if (piece.kind === 'hair') {
+    // Include the lateral excursion of a curl or bend when sizing the stamp.
+    return [Math.max(7, original.w * (original.shape === 'curly' ? 3.1 : 2)), original.h];
+  }
+  return [original.w, original.h];
+}
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 const binIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6.5h18M9 6V4h6v2m-9 1 1.1 13a1.6 1.6 0 0 0 1.6 1.5h6.6A1.6 1.6 0 0 0 17 20l1-13M10 10v7m4-7v7"/></svg>';
 const shuffleIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h2c5 0 7 12 12 12h3m-3-3 3 3-3 3M3 18h2c2 0 3.4-1.6 5-4m3-5c1.5-2 2.7-3 4-3h3m-3-3 3 3-3 3"/></svg>';
@@ -453,11 +465,13 @@ export function mountDrawer(container, { pieces = [], leftHanded=false, onUpdate
   }
   function load() {
     const needed = new Set();
+    const materials = new Set();
     for (const p of collection) {
-      const size = specimenSizes.get(p.kind);
+      const size = specimenBounds(p);
       if (size) {
         const [w, h] = size;
         shapeById.set(p.id, {specimen:true, w, h, radius:Math.hypot(w, h) / 2});
+        materials.add(p.kind);
         continue;
       }
       const stage = stageById.get(Number(p.stageId));
@@ -465,6 +479,11 @@ export function mountDrawer(container, { pieces = [], leftHanded=false, onUpdate
     }
     for (const stage of needed) {
       stageTexture(stage).then(img => { if (!disposed && img) { images.set(stage.id,img); defer(); } });
+    }
+    for (const kind of materials) {
+      // A restored collection can open before its corresponding stage has run.
+      // The synchronous material drawing also works while its texture loads.
+      prepareActivityPieces(kind).then(defer).catch(() => {});
     }
   }
   listen(canvas, 'pointerdown', down);

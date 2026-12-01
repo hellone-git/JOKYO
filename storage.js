@@ -107,6 +107,10 @@ function fallbackBackend(storage) {
   };
 }
 
+function lastStageKey(stageId) {
+  return typeof stageId === 'number' ? 'last' : 'last:' + stageId.split('-')[0];
+}
+
 async function applyOperation(tx, op) {
   if (op.type === 'start' || op.type === 'play') {
     const stage = await tx.get('stages', op.stageId);
@@ -120,7 +124,10 @@ async function applyOperation(tx, op) {
     tx.put('stages', op.stageId, {
       id:op.stageId, run:op.run, rev:op.to, snapshot:op.snapshot, claimed:[...claimed]
     });
-    if (op.type === 'start' && typeof op.stageId === 'number') tx.put('meta', 'last', {key:'last', value:op.stageId});
+    if (op.type === 'start') {
+      const key = lastStageKey(op.stageId);
+      tx.put('meta', key, {key, value:op.stageId});
+    }
     return;
   }
   if (op.type === 'drawer') {
@@ -180,7 +187,7 @@ export async function openStore({onError, onConflict} = {}) {
     }
   }
 
-  const state = {tutorials:{}, plays:{}, runs:{}, lastStage:null, pieces:[]};
+  const state = {tutorials:{}, plays:{}, runs:{}, lastStage:null, lastActivity:{}, pieces:[]};
   const revisions = new Map();
   const knownClaims = new Map();
   const pending = [];
@@ -192,6 +199,7 @@ export async function openStore({onError, onConflict} = {}) {
     state.runs = {};
     state.tutorials = {};
     state.lastStage = null;
+    state.lastActivity = {};
     state.leftHanded = false;
     state.pieces = pieces;
     revisions.clear();
@@ -205,6 +213,7 @@ export async function openStore({onError, onConflict} = {}) {
     for (const entry of meta) {
       if (entry.key === 'leftHanded') state.leftHanded = entry.value === true;
       if (entry.key === 'last') state.lastStage = entry.value;
+      if (entry.key.startsWith('last:')) state.lastActivity[entry.key.slice(5)] = entry.value;
       if (entry.key.startsWith('intro:')) state.tutorials[entry.key.slice(6)] = true;
     }
   }
@@ -324,6 +333,10 @@ export async function openStore({onError, onConflict} = {}) {
     }
     return savePlay(stageId, settled, [pendingChip.fragment]);
   }
+  function rememberStage(stageId) {
+    if (typeof stageId === 'number') state.lastStage = stageId;
+    else state.lastActivity[stageId.split('-')[0]] = stageId;
+  }
   let recovered = false;
   for (const id of revisions.keys()) {
     if (settlePending(id)) recovered = true;
@@ -340,7 +353,7 @@ export async function openStore({onError, onConflict} = {}) {
       knownClaims.set(stageId, new Set());
       state.runs[stageId] = runId;
       state.plays[stageId] = data;
-      if (typeof stageId === 'number') state.lastStage = stageId;
+      rememberStage(stageId);
       enqueue({type:'start', stageId, expectedRun, from, to:from+1, run:runId, snapshot:data});
       return runId;
     },
@@ -348,10 +361,8 @@ export async function openStore({onError, onConflict} = {}) {
       settlePending(stageId);
       const run = state.runs[stageId];
       if (!run) return null;
-      if (typeof stageId === 'number') {
-        state.lastStage = stageId;
-        enqueue({type:'meta', key:'last', value:stageId});
-      }
+      rememberStage(stageId);
+      enqueue({type:'meta', key:lastStageKey(stageId), value:stageId});
       return run;
     },
     savePlay,

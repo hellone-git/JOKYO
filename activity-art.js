@@ -1,4 +1,5 @@
-import { CLOSED_SPACING, MAX_SPACING, drawTweezers } from './tweezers.js';
+import { drawActivityTool } from './activity-tool.js';
+import { ACTIVITY_STAGES } from './activity-stages.js';
 
 const clamp = (n, min, max) => Math.max(min, Math.min(max, n));
 const halfPi = Math.PI / 2;
@@ -156,7 +157,7 @@ function core(ctx) {
 
 const painters = { ear:flake, nail:lint, hair:longHair, pimple:core };
 const stamps = new Map();
-export function drawActivityPiece(ctx, piece, width, height) {
+function drawLegacyPiece(ctx, piece, width, height) {
   const {kind,index=0,variant} = piece;
   if (!painters[kind]) return;
   const key=kind+'/'+index+'/'+(variant||'');
@@ -169,6 +170,71 @@ export function drawActivityPiece(ctx, piece, width, height) {
     stamps.set(key,tile);
   }
   ctx.drawImage(stamps.get(key),-width/2,-height/2,width,height);
+}
+
+// A single atlas per material family keeps the same photograph on the skin,
+// in the jaws and in the drawer. Old unnumbered sessions retain their artwork.
+const materialPhotos=new Map();
+export async function prepareActivityPieces(kind) {
+  if(kind==='ear'||kind==='nail')materialPhotos.set(kind,await photo(kind,'materials'));
+}
+const nailCells={straight:0,spread:1,fluff:2,grime:3,crumb:3,hangnail:4,sheet:5};
+function samplePiece(ctx,kind,index,level,mark,variant) {
+  const cell=kind==='ear'?(level+index-1)%3+(mark.material==='wet'?3:0):nailCells[mark.shape];
+  const image=materialPhotos.get(kind);
+  if (!image||cell===undefined) return false;
+  ctx.save();
+  if(kind==='ear'&&variant){
+    const chip=variant==='chip', edge=chip?.26:-.13;
+    ctx.translate(-edge,0);
+    const cut=new Path2D();
+    for(let i=0;i<15;i++){
+      const y=-.60+i*.085, x=.08-y*.09+(noise(13*index+i+3*level)-.5)*.12;
+      if(i===0)cut.moveTo(x,y);else cut.lineTo(x,y);
+    }
+    cut.lineTo(chip?.6:-.6,.61);cut.lineTo(chip?.6:-.6,-.61);cut.closePath();
+    ctx.clip(cut);
+  }
+  ctx.drawImage(image,(cell%3)*256,Math.floor(cell/3)*256,256,256,-.5,-.5,1,1);
+  ctx.restore();return true;
+}
+
+// Start and end are physical contact points, so curls straighten smoothly
+// under tension and no interpolated curve can drift past the closed jaws.
+function shaft(ctx,x,y,ex,ey,shape,color,thickness,strain,rootBulb=false) {
+  const dx=ex-x,dy=ey-y,length=Math.max(1,Math.hypot(dx,dy)),nx=-dy/length,ny=dx/length;
+  const path=new Path2D();
+  const ribbon=[];
+  for(let k=0;k<=28;k++){
+    const t=k/28;
+    let bend=shape==='curly'?Math.sin(t*2.75*Math.PI)*Math.sin(t*Math.PI)*length*.23:
+      shape==='bent'?(Math.sin(t*Math.PI)*.25-Math.sin(t*2*Math.PI)*.13)*length:
+      Math.sin(t*Math.PI)*length*.047;
+    bend*=1-.86*strain;
+    const cx=x+dx*t+nx*bend,cy=y+dy*t+ny*bend;
+    const r=thickness*.5*Math.pow(1-t,.56);
+    ribbon.push({x:cx-nx*r,y:cy-ny*r});
+    if(k===0)path.moveTo(cx+nx*r,cy+ny*r);else path.lineTo(cx+nx*r,cy+ny*r);
+  }
+  for(let k=ribbon.length-1;k>=0;k--)path.lineTo(ribbon[k].x,ribbon[k].y);
+  path.closePath();
+  ctx.save();ctx.translate(.68,.87);
+  ctx.fillStyle='rgba(71,47,31,.41)';ctx.fill(path);ctx.restore();
+  ctx.fillStyle=color;ctx.fill(path);
+  if(rootBulb)ellipse(ctx,x,y,thickness*.72,thickness*.88,'#bb9a75',Math.atan2(dy,dx));
+}
+export function drawActivityPiece(ctx,piece,width,height) {
+  const {kind,index=0,level,variant}=piece, mark=ACTIVITY_STAGES[kind]?.[level-1]?.targets[index];
+  if(!mark||kind==='pimple')return drawLegacyPiece(ctx,piece,width,height);
+  if(kind==='hair') {
+    const thickness=Math.max(.85,Math.min(width*.28,height*mark.w/mark.h*.55));
+    shaft(ctx,-width*.17,height*.43,width*.23,-height*.45,mark.shape,mark.color,thickness,0,true);
+  } else {
+    ctx.save();ctx.scale(width,height);
+    const painted=samplePiece(ctx,kind,index,level,mark,variant);
+    ctx.restore();
+    if(!painted)drawLegacyPiece(ctx,piece,width,height);
+  }
 }
 
 function pressBump(ctx,x,y,size,pressure,exposed) {
@@ -212,10 +278,15 @@ function skinPatch(background, mark) {
   return tile;
 }
 
-export async function createActivityArt(kind,canvas) {
-  const scene=anatomy[kind];
+export async function createActivityArt(kind,canvas,stage) {
+  if(kind==='pimple'&&stage) {
+    const {createPimpleArt}=await import('./pimple-art.js');
+    return createPimpleArt(canvas,stage);
+  }
+  const scene=stage?{focus:stage.focus,marks:stage.targets.map(m=>({...m,u:m.x,v:m.y}))}:anatomy[kind];
   if(!scene) throw new Error('対象のコンテンツが見つかりません');
-  const [background,pads]=await Promise.all([photo(kind),kind==='pimple'?
+  const [,background,pads]=await Promise.all([stage?prepareActivityPieces(kind):null,
+    photo(kind,stage?.image.endsWith('/ear-canal.webp')?'canal':'base'),kind==='pimple'?
     Promise.all([photo('pimple','thumb'),photo('pimple','index')]):null]);
   const ctx=canvas.getContext('2d');
   const patches=(kind==='pimple'||kind==='hair')?scene.marks.map(m=>skinPatch(background,m)):[];
@@ -228,26 +299,45 @@ export async function createActivityArt(kind,canvas) {
     width=w;height=h;ratio=dpr;
     canvas.width=Math.round(w*dpr);canvas.height=Math.round(h*dpr);
     zoom=Math.max(w/background.width,h/background.height);
+    // A tall phone must still show the whole rim and nail corners. When the
+    // cover crop would hide a spot, give the working field a little more room.
+    if(stage) {
+      const margin=Math.min(46,Math.min(w,h)*.12);
+      const spanX={ear:.60,nail:.62,hair:.43}[kind];
+      const spanY={ear:.47,nail:.28,hair:.46}[kind];
+      zoom=Math.min(zoom,(w-2*margin)/(background.width*spanX),
+        (h-2*margin)/(background.height*spanY));
+    }
     const imageW=zoom*background.width,imageH=zoom*background.height;
-    left=(w-imageW)/2;top=clamp(h*.52-imageH*scene.focus,h-imageH,0);
+    left=(w-imageW)/2;
+    top=imageH>=h?clamp(h*.52-imageH*scene.focus,h-imageH,0):(h-imageH)/2;
     sizing=clamp(Math.min(w,h)/380,.72,1.75);
     targets=scene.marks.map(m=>({
       x:(left+m.u*imageW)/width, y:(top+m.v*imageH)/height,
-      dirX:m.dirX, dirY:m.dirY, hitRadius:clamp(30*sizing,26,38)
+      dirX:m.dirX, dirY:m.dirY, hitRadius:clamp(30*sizing,26,38),
+      contactRadius:clamp((kind==='hair'?3.3:kind==='ear'?Math.min(m.h*.40,7):kind==='nail'?
+        Math.min(6,m.h*.6):7)*sizing,2.7,10)
     }));
   }
   function getGripPoint(i,progress=0,chipped=false) {
     resize();
     const root=targets[i],m=scene.marks[i];
     if(!root) return null;
-    const tip=kind==='hair'?m.h*(.62+.45*progress):kind==='nail'?5+10*progress:kind==='ear'?3+7*progress:0;
+    if(stage&&kind==='nail'&&m.shape==='spread'){
+      const side=Math.sign(m.dirX)||1;
+      return {x:root.x+(side*m.w*.46+progress*m.dirX*m.w*.35)*sizing/width,
+        y:root.y+(2.2+progress*m.dirY*m.w*.40)*sizing/height};
+    }
+    const tip=kind==='hair'?m.h*(.72+.35*progress):kind==='nail'?
+      (stage?(m.w*(m.shape==='spread'?.43:m.shape==='straight'?.34:.22)+progress*m.w*.51):5+10*progress):
+      kind==='ear'?(stage?m.h*.25+6*progress:3+7*progress):0;
     const seamOffset=kind==='ear'&&chipped?-.13*m.w*sizing:0;
     return {x:root.x+(tip*sizing*root.dirX+seamOffset*Math.cos(m.angle||0))/width,
       y:root.y+(tip*sizing*root.dirY+seamOffset*Math.sin(m.angle||0))/height};
   }
   function pieceAt(i,x,y,w,h,rotation=0,variant) {
     ctx.save();ctx.translate(x,y);ctx.rotate(rotation);
-    drawActivityPiece(ctx,{kind,index:i,variant},w,h);
+    drawActivityPiece(ctx,{kind,index:i,level:stage?.id,variant},w,h);
     ctx.restore();
   }
   function skinShift(i,x,y,dx,dy,sx,sy) {
@@ -266,114 +356,110 @@ export async function createActivityArt(kind,canvas) {
     pieceAt(i,cx,cy,m.w*u,m.h*u*(1-.20*p),turn,chipped?'remainder':undefined);
   }
   function renderTarget(i,frame) {
-    const t=targets[i], m=scene.marks[i], a=frame.active?.index===i?frame.active:null;
-    const p=clamp(frame.progress?.[i]||0,0,1), u=sizing;
-    const rx=t.x*width, ry=t.y*height;
-    const chipped=kind==='ear'&&!!frame.chipped?.[i];
-    if (a?.detached) {
+    const t=targets[i],m=scene.marks[i],a=frame.active?.index===i?frame.active:null;
+    const p=clamp(frame.progress?.[i]||0,0,1),u=sizing;
+    const rx=t.x*width,ry=t.y*height, chipped=kind==='ear'&&!!frame.chipped?.[i];
+    const pos=frame.tool && a ? frame.tool : a?{x:a.x*width,y:a.y*height}:null;
+    if(a?.detached) {
       if(kind==='ear'&&a.variant==='chip') {
-        const onSkin=getGripPoint(i,0,true);
-        earOnSkin(i,m,onSkin.x*width,onSkin.y*height,0,true);
+        const source=getGripPoint(i,0,true);
+        earOnSkin(i,m,source.x*width,source.y*height,0,true);
       }
-      const itemSize={ear:[m.w,m.h],nail:[33,18],hair:[9,37],pimple:[10,14]}[kind];
-      const itemX=a.x*width,itemY=a.y*height;
-      const droop=kind==='nail'?9:kind==='hair'?13:2;
-      pieceAt(i,itemX,itemY+droop*u,itemSize[0]*u,itemSize[1]*u,kind==='nail'?.82:0,a.variant);
-      return {x:itemX,y:itemY};
+      if(kind==='hair'){
+        const thickness=stage?m.w*.54*u:1.6*u;
+        shaft(ctx,pos.x+3*u,pos.y+m.h*.9*u,pos.x,pos.y,m.shape||'straight',
+          m.color||'#39291e',thickness,0,true);
+      } else {
+        const drop=kind==='nail'?m.w*.29:kind==='pimple'?2:0;
+        const w=kind==='pimple'?10:m.w, h=kind==='pimple'?14:m.h;
+        pieceAt(i,pos.x,pos.y+drop*u,w*u,h*u,kind==='nail'?Math.PI*.49:m.angle||0,a.variant);
+      }
+      return;
     }
-    if (frame.collected?.[i]) return;
-    const resting=getGripPoint(i,p,chipped);
-    const gx=resting.x*width,gy=resting.y*height;
-    // An attached piece resists the pull. The instrument jaws and the moving
-    // end both consume the same physical contact point returned below.
-    const resistance = kind==='hair' ? .81 : kind==='nail' ? .68 : .53;
-    const dx=a?clamp((a.x*width-gx)*resistance,-32*u,32*u):0;
-    const dy=a?clamp((a.y*height-gy)*resistance,-32*u,32*u):0;
-    if(kind==='ear') {
-      const lift=p*7*u;
-      const x=gx+dx,y=gy+dy-lift*.3;
-      earOnSkin(i,m,x,y,p,chipped);
-      return {x,y};
-    } else if(kind==='nail') {
-      const ex=gx+dx,ey=Math.max(ry+u,gy+dy);
-      // Back fibers disappear behind the opaque edge of the photographed nail.
-      ctx.save();ctx.translate(rx,ry);ctx.rotate(-.077);
-      ctx.beginPath();ctx.rect(-width,-.3*u,width*2,height);ctx.clip();
-      const length=Math.max(4*u,Math.hypot(ex-rx,ey-ry));
+    if(frame.collected?.[i]||(m.coveredBy!=null&&!frame.collected?.[m.coveredBy]))return;
+    const grip=getGripPoint(i,p,chipped),gx=grip.x*width,gy=grip.y*height;
+    const ex=pos?.x??gx,ey=pos?.y??gy,dx=ex-gx,dy=ey-gy;
+    if(kind==='ear'){
+      if(stage?.wax==='wet'&&(a||p)){
+        const length=Math.hypot(ex-rx,ey-ry);
+        if(length>3*u){
+          ctx.save();ctx.translate(rx,ry);ctx.rotate(Math.atan2(ey-ry,ex-rx));
+          const r=m.h*u;
+          const shine=ctx.createLinearGradient(0,-r*.24,0,r*.24);
+          shine.addColorStop(0,'rgba(125,64,19,.86)');shine.addColorStop(.36,'rgba(223,155,66,.80)');
+          shine.addColorStop(.55,'rgba(248,192,105,.85)');shine.addColorStop(1,'rgba(127,67,20,.79)');
+          ctx.beginPath();ctx.moveTo(0,-r*.27);ctx.bezierCurveTo(length*.38,-r*.06,length*.73,-r*.016,length,-r*.14);
+          ctx.lineTo(length,r*.12);ctx.bezierCurveTo(length*.65,r*.024,length*.32,r*.12,0,r*.29);
+          ctx.closePath();ctx.fillStyle=shine;ctx.fill();ctx.restore();
+        }
+      }
+      earOnSkin(i,m,ex,ey,p,chipped);
+    }else if(kind==='nail'){
+      const visible=Math.max(3*u,Math.hypot(ex-rx,ey-ry));
       const angle=Math.atan2(ey-ry,ex-rx);
-      ctx.rotate(angle+.077);
-      ctx.translate(length*.5,0);
-      drawActivityPiece(ctx,{kind,index:i},length+5*u,(13+7*p)*u);
+      const isWide=m.shape==='spread'||m.shape==='fluff'||m.shape==='sheet';
+      const projected=Math.max(visible+2*u,m.w*u*(isWide?.69:.38));
+      const thickness=(m.h||12)*u*(.95+.15*p);
+      // The visible end tracks the exact jaw center. Its lower layers remain
+      // underneath the free edge until the bundle has been pulled outward.
+      ctx.save();ctx.translate(ex,ey);ctx.rotate(angle);
+      ctx.translate(-projected*.43,0);
+      drawActivityPiece(ctx,{kind,index:i,level:stage?.id},projected,thickness);
+      if(m.shape==='straight') {
+        // One loose textile filament extends beyond its matte bundle all the
+        // way to the grippable end. Fine cutout wisps can be subpixel here.
+        const tip=projected*.43;
+        ctx.beginPath();ctx.moveTo(-projected*.3,-.15*u);
+        ctx.bezierCurveTo(-projected*.05,.6*u,projected*.25,-1.4*u,tip,0);
+        line(ctx,'rgba(62,45,32,.86)',.85*u);
+      }
       ctx.restore();
-      return {x:ex,y:ey};
-    } else if(kind==='hair') {
-      const ex=gx+dx,ey=gy+dy;
-      const strain=a?Math.min(1,Math.hypot(dx,dy)/(14*u)+p*.3):0;
-      if(strain) skinShift(i,rx,ry,dx*.08,dy*.08,1+strain*.10,1+strain*.10);
-      const bx=rx+dx*.06,by=ry+dy*.06;
-      ellipse(ctx,bx,by,3.3*u,2.8*u,radial(ctx,bx,by,3.4*u,[[0,'rgba(84,48,31,.48)'],[.5,'rgba(138,86,59,.26)'],[1,'rgba(174,111,72,0)']]));
-      const length=Math.max(1,Math.hypot(ex-bx,ey-by));
-      const nx=-(ey-by)/length,ny=(ex-bx)/length;
-      const mx=(bx+ex)*.5+nx*(2.7-2*strain)*u,my=(by+ey)*.5+ny*(2.7-2*strain)*u;
-      ctx.beginPath();ctx.moveTo(bx+2*u,by+u);ctx.quadraticCurveTo(mx+2*u,my+3*u,ex+2*u,ey+2*u);
-      line(ctx,'rgba(80,51,38,.17)',1.35*u);
-      const half=.90*u;
-      ctx.fillStyle='#39291e';ctx.beginPath();ctx.moveTo(bx-nx*half,by-ny*half);
-      ctx.quadraticCurveTo(mx-nx*half*.48,my-ny*half*.48,ex,ey);
-      ctx.quadraticCurveTo(mx+nx*half*.53,my+ny*half*.53,bx+nx*half,by+ny*half);
-      ctx.closePath();ctx.fill();
-      return {x:ex,y:ey};
-    } else {
+    }else if(kind==='hair'){
+      const strain=a?clamp(Math.hypot(dx,dy)/(24*u),0,1):0;
+      const sx=clamp(dx*.025,-3*u,3*u),sy=clamp(dy*.025,-3*u,3*u);
+      if(strain)skinShift(i,rx,ry,sx,sy,1+strain*.08,1+strain*.08);
+      const bx=rx+sx,by=ry+sy;
+      ellipse(ctx,bx,by,3.1*u,2.6*u,radial(ctx,bx,by,3.2*u,
+        [[0,'rgba(82,46,32,.52)'],[.49,'rgba(134,84,60,.26)'],[1,'rgba(174,111,72,0)']]));
+      shaft(ctx,bx,by,ex,ey,m.shape||'straight',m.color||'#39291e',(stage?m.w*.54:1.6)*u,strain);
+    }else {
       const pressure=clamp(a?.grip||0,0,1),exposed=clamp(a?.exposed??p,0,1);
       if(pressure||p)skinShift(i,rx,ry,0,-2*u*pressure,1-.16*pressure,1+.10*pressure);
       pressBump(ctx,rx,ry,m.w*u,pressure,exposed);
-      if(exposed>.055) {
-        const hx=rx+dx,hy=ry-(3+exposed*5)*u+dy;
-        pieceAt(i,hx,hy,(5+exposed*4)*u,(3+exposed*13)*u,-.13);
-        return {x:hx,y:hy};
-      }
-      return {x:rx,y:ry};
+      if(exposed>.055)pieceAt(i,ex,ey,(5+exposed*4)*u,(3+exposed*13)*u,-.13);
     }
   }
   function draw(frame={}) {
     resize();
     ctx.setTransform(ratio,0,0,ratio,0,0);
-    ctx.drawImage(background,left,top,background.width*zoom,background.height*zoom);
-    let heldContact=null;
-    for(let i=0;i<targets.length;i++) {
-      const tip=renderTarget(i,frame);
-      if(i===frame.active?.index)heldContact=tip;
+    const photoW=background.width*zoom,photoH=background.height*zoom;
+    // Fill only the photographic margins: reflect the outer, nontarget texture
+    // if fitting the full touchable field leaves an extremely tall or wide bar.
+    const startCol=Math.floor(-left/photoW),endCol=Math.ceil((width-left)/photoW);
+    const startRow=Math.floor(-top/photoH),endRow=Math.ceil((height-top)/photoH);
+    for(let row=startRow;row<endRow;row++){
+      for(let col=startCol;col<endCol;col++){
+        const flipX=Math.abs(col)%2,flipY=Math.abs(row)%2;
+        ctx.save();ctx.translate(left+(col+flipX)*photoW,top+(row+flipY)*photoH);
+        ctx.scale(flipX?-1:1,flipY?-1:1);
+        ctx.drawImage(background,0,0,photoW,photoH);ctx.restore();
+      }
     }
-    let tool=frame.tool;
-    const next=targets.findIndex((t,i)=>!frame.collected?.[i]);
-    if(!tool&&next<0)return;
-    const atRest=!tool;
-    if(!tool) {
-      const p=getGripPoint(next,frame.progress?.[next],frame.chipped?.[next]);
-      const sign=frame.leftHanded?-1:1;
-      tool={x:p.x+sign*(kind==='pimple'?0:24*sizing/width),y:p.y+(kind==='pimple'?0:14*sizing/height),
-        angle:kind==='pimple'?halfPi:sign===1?.64:Math.PI-.64,gap:kind==='pimple'?65:18};
-    }
-    const x=heldContact?.x??tool.x*width,y=heldContact?.y??tool.y*height,angle=Number.isFinite(tool.angle)?tool.angle:Math.PI/4;
+    for(let i=0;i<targets.length;i++)renderTarget(i,frame);
+    const tool=frame.tool;
+    if(!tool)return;
     if(kind==='pimple') {
-      const gap=atRest?42*sizing:clamp(6*sizing+(tool.gap||0)*1.25,6*sizing,65*sizing);
-      const tilt=angle-halfPi, axisX=Math.cos(tilt), axisY=Math.sin(tilt);
+      const x=tool.x,y=tool.y,angle=tool.angle??Math.PI/2,tilt=angle-halfPi;
+      const axisX=Math.cos(tilt),axisY=Math.sin(tilt),gap=tool.gap;
       ctx.save();ctx.translate(x,y);ctx.rotate(tilt);
       fingertips.forEach((pad,i)=>{
         const ux=pad.side*axisX,uy=pad.side*axisY;
-        const farX=ux<0?-x:width-x, farY=uy<0?-y:height-y;
-        const reach=farX*ux+farY*uy-gap*.5;
+        const farX=ux<0?-x:width-x,farY=uy<0?-y:height-y;
         ctx.save();ctx.translate(pad.side*gap*.5,0);
-        fingertip(ctx,pads[i],pad,reach,sizing);ctx.restore();
+        fingertip(ctx,pads[i],pad,farX*ux+farY*uy-gap*.5,sizing);ctx.restore();
       });
       ctx.restore();
-    } else {
-      const bite=kind==='hair'? .45 : kind==='ear'? 2.1 : 1.25;
-      const gap=heldContact?bite:tool.gap||0;
-      const spacing=CLOSED_SPACING+clamp(gap/32,0,1)*(MAX_SPACING-CLOSED_SPACING);
-      drawTweezers(ctx,{x,y,spacing,reach:137,atRest:false,displayScale:clamp(sizing*.95,.62,1.4),
-        rotation:Math.round((angle-halfPi)*100)/100});
-    }
+    }else drawActivityTool(ctx,tool,kind);
   }
   resize();
   return {get targets(){resize();return targets;}, getGripPoint, draw};

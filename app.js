@@ -3,12 +3,13 @@ import { mountPlay } from './play.js';
 import { mountDrawer } from './drawer.js';
 import { openStore } from './storage.js';
 import { startActivity } from './activity-play.js';
+import { ACTIVITY_STAGES } from './activity-stages.js';
 
 const activities = [
-  {kind:'ear', name:'耳垢', method:'ピンセット', instruction:'浮いた薄片の端をつまみ、耳の外側へゆっくり引きます。', complete:'薄片をすべて取りました'},
-  {kind:'nail', name:'爪の間のゴミ', method:'ピンセット', instruction:'爪先からのぞく繊維をつまみ、先端に向かって引き出します。', complete:'爪の間のゴミが取れました'},
-  {kind:'hair', name:'生えかけの毛', method:'ピンセット', instruction:'短い毛を一本ずつつまみ、生えている向きに引き抜きます。', complete:'毛をすべて抜きました'},
-  {kind:'pimple', name:'白ニキビ', method:'指', instruction:'白い盛り上がりを2本の指で挟みます。芯が浮いたら、そのままずらして取り出します。', complete:'白い芯が取れました'}
+  {kind:'ear', name:'耳垢', method:'ピンセット', instruction:'耳垢の端をつまみ、付いている壁から離すように引きます。', complete:'耳垢を取り終えました'},
+  {kind:'nail', name:'爪の間のゴミ', method:'ピンセット', instruction:'爪先に見える端をつまみ、繊維や垢を引き出します。', complete:'爪の間のゴミが取れました'},
+  {kind:'hair', name:'生えかけの毛', method:'毛抜き', instruction:'短い毛を一本ずつつまみ、生えている向きに引き抜きます。', complete:'毛をすべて抜きました'},
+  {kind:'pimple', name:'白ニキビ', method:'指', instruction:'画面の好きな位置に2本指を置き、指を寄せます。画面の指で芯を挟み、そのままずらして取り出します。', complete:'白い芯を取り終えました'}
 ];
 
 const app = document.querySelector('#app');
@@ -47,7 +48,7 @@ function home() {
 function settings() {
   app.innerHTML = `<section class="subshell"><header class="stage-header">
     <div class="bar"><button id="back" type="button">戻る</button></div><h1>設定</h1></header>
-    <label class="hand-setting">引き出しの左利きモード<input type="checkbox" id="left-hand"></label></section>`;
+    <label class="hand-setting">左利きモード（道具・引き出し）<input type="checkbox" id="left-hand"></label></section>`;
   const choice = app.querySelector('#left-hand');
   choice.checked = store.state.leftHanded;
   choice.onchange = () => store.setLeftHanded(choice.checked);
@@ -142,47 +143,72 @@ function play(stage, demo) {
     onError() { if (key === renderKey) announce('画像を読み込めませんでした。通信を確認してもう一度お試しください。'); }
   });
 }
-function startActivityRun(activity, replace = false) {
-  cleanup(); cleanup = () => {};
-  store.startStage(activity.kind);
-  go('play-' + activity.kind, replace);
+const stageKey = (kind, stage) => stage ? kind + '-' + stage.id : kind;
+const stageNumber = id => String(id).padStart(2, '0');
+
+function openActivityStage(kind, stage, replace = false, fresh = false) {
+  const id = stageKey(kind, stage);
+  if (fresh || store.state.plays[id]?.done) {
+    cleanup(); cleanup = () => {};
+    store.startStage(id);
+  }
+  go('play-' + id, replace);
 }
 
 function activityMenu(activity) {
-  const {kind, name, method, instruction} = activity;
-  const hasSave = Boolean(store.state.runs[kind]) && !store.state.plays[kind]?.done;
-  app.innerHTML = `<section class="subshell activity-menu"><header class="stage-header">
-    <div class="bar"><button type="button" id="back">戻る</button></div><h1>${name}</h1></header>
-    <img class="activity-photo" src="./assets/${kind}-preview.webp" alt="${name}の拡大写真" width="640" height="480">
-    <div class="activity-intro"><h2>${method}で${kind === 'pimple' ? '挟む' : 'つまむ'}</h2><p>${instruction}</p></div>
-    <div class="activity-actions">${hasSave ? '<button class="resume" type="button">続きから</button>' : ''}
-    <button id="start" class="${hasSave ? 'secondary' : 'primary'}" type="button">${hasSave ? 'はじめから' : 'はじめる'}</button></div></section>`;
+  const {kind, name, instruction} = activity;
+  const levels = ACTIVITY_STAGES[kind];
+  const unfinished = id => store.state.runs[id] && !store.state.plays[id]?.done;
+  const resumable = [kind, ...levels.map(stage => stageKey(kind, stage))].filter(unfinished);
+  const last = store.state.lastActivity[kind];
+  const resume = resumable.includes(last) ? last : resumable[0];
+  function label(id) {
+    const stage = levels.find(item => stageKey(kind, item) === id);
+    return stage ? stageNumber(stage.id) + '　' + stage.name : '以前のプレイ';
+  }
+  app.innerHTML = `<section class="subshell"><header class="stage-header">
+    <div class="bar"><button type="button" id="back">戻る</button><span class="context">${name}</span></div>
+    <h1>ステージ選択</h1></header><p class="stage-instruction">${instruction}</p>
+    ${resume ? `<div class="stage-resume"><button class="resume" type="button">続きから</button><span>${label(resume)}</span></div>` : ''}
+    ${unfinished(kind) && resume !== kind ? '<button type="button" class="legacy-resume">以前のプレイを再開</button>' : ''}
+    <div class="stage-grid">${levels.map(stage => {
+      const id = stageKey(kind, stage);
+      const state = store.state.plays[id]?.done ? 'クリア' : unfinished(id) ? '途中' : '';
+      return `<button class="stage-card" data-level="${stage.id}" type="button">
+        <img src="${stage.thumb || stage.image}" alt="" width="220" height="194" loading="lazy">
+        <span><small>${stageNumber(stage.id)}</small><strong>${stage.name}</strong></span>
+        ${state ? `<em class="level-state">${state}</em>` : ''}</button>`;
+    }).join('')}</div></section>`;
   app.querySelector('#back').onclick = () => closeScreen('home');
-  app.querySelector('.resume')?.addEventListener('click', () => go('play-' + kind));
-  app.querySelector('#start').onclick = () => {
-    if (hasSave) confirmReset('このコンテンツをはじめから遊びますか？', () => startActivityRun(activity));
-    else startActivityRun(activity);
-  };
+  app.querySelector('.resume')?.addEventListener('click', () => go('play-' + resume));
+  app.querySelector('.legacy-resume')?.addEventListener('click', () => go('play-' + kind));
+  for (const button of app.querySelectorAll('[data-level]')) {
+    button.onclick = () => openActivityStage(kind, levels.find(stage => stage.id === Number(button.dataset.level)));
+  }
 }
 
-function playActivity(activity) {
+function playActivity(activity, stage) {
   const {kind, name} = activity;
+  const id = stageKey(kind, stage);
   const key = renderKey;
-  const run = store.resumeStage(kind) || store.startStage(kind);
-  const saved = store.state.plays[kind];
-  const tutorial = 'activity-' + kind;
+  const run = store.resumeStage(id) || store.startStage(id);
+  const saved = store.state.plays[id];
+  const tutorial = 'tools-v25-' + kind;
   const abort = new AbortController();
   let controller, resetOpen = false;
   app.innerHTML = `<section class="play-shell"><header class="play-bar">
-    <button id="back" type="button">戻る</button><h1>${name}</h1><button id="reset" type="button">リセット</button></header>
+    <button id="back" type="button">戻る</button><h1>${stage ? stageNumber(stage.id) + '　' : ''}${name}</h1><button id="reset" type="button">リセット</button></header>
     <div class="play-field"><canvas aria-label="${name}を${activity.method}で取る"></canvas>
+    ${kind === 'pimple' && stage ? '<button id="overview" class="face-overview" type="button" hidden>顔全体</button>' : ''}
     <p class="guide-hint activity-hint" role="status">読み込み中…</p></div></section>`;
   const field = app.querySelector('.play-field'), hint = field.querySelector('.activity-hint');
+  const overview = field.querySelector('#overview');
+  if (overview) overview.onclick = () => controller?.backToOverview();
   app.querySelector('#back').onclick = () => closeScreen(kind);
   app.querySelector('#reset').onclick = () => {
     resetOpen = true;
     controller?.pause();
-    confirmReset('このコンテンツをリセットしますか？', () => startActivityRun(activity, true), () => {
+    confirmReset('このステージをリセットしますか？', () => openActivityStage(kind, stage, true, true), () => {
       resetOpen = false;
       controller?.resume();
     });
@@ -192,23 +218,28 @@ function playActivity(activity) {
     abort.abort();
   };
   startActivity({
-    kind, saved, canvas:field.querySelector('canvas'), signal:abort.signal,
+    kind, stage, saved, leftHanded:store.state.leftHanded, canvas:field.querySelector('canvas'), signal:abort.signal,
     showGuide:!store.state.tutorials[tutorial],
     onGuideSeen() { if (key === renderKey) store.markTutorial(tutorial); },
+    onViewChange(view) { if (overview && key === renderKey) overview.hidden = view !== 'detail'; },
     onStatus(message) { if (key === renderKey) hint.textContent = message; },
     onSave(snapshot, fragments) {
-      if (key === renderKey) store.savePlay(kind, snapshot, fragments, run);
+      if (key === renderKey) store.savePlay(id, snapshot, fragments, run);
     },
     onComplete() {
       if (key !== renderKey || field.querySelector('.completion')) return;
       hint.hidden = true;
+      if (overview) overview.hidden = true;
       const card = document.createElement('section');
       card.className = 'completion';
       card.setAttribute('role','status');
-      card.innerHTML = `<p>${activity.complete}</p><div><button type="button">戻る</button><button class="primary" type="button">もう一度</button></div>`;
-      const [back, replay] = card.querySelectorAll('button');
+      const levels = ACTIVITY_STAGES[kind];
+      const next = stage ? levels[levels.indexOf(stage) + 1] : levels[0];
+      card.innerHTML = `<p>${activity.complete}</p><div><button type="button">ステージ選択</button>
+        <button class="primary" type="button">${next ? '次のステージ' : 'もう一度'}</button></div>`;
+      const [back, advance] = card.querySelectorAll('button');
       back.onclick = () => closeScreen(kind);
-      replay.onclick = () => startActivityRun(activity, true);
+      advance.onclick = () => openActivityStage(kind, next || stage, true);
       field.append(card);
     }
   }).then(instance => {
@@ -226,7 +257,7 @@ function playActivity(activity) {
     const retry = document.createElement('button');
     retry.type = 'button';
     retry.textContent = 'もう一度読み込む';
-    retry.onclick = () => go('play-' + kind, true);
+    retry.onclick = () => go('play-' + id, true);
     hint.append(retry);
   });
 }
@@ -242,7 +273,13 @@ function show(requested) {
   if (route === 'stages') stageScroll = window.scrollY;
   cleanup(); cleanup = () => {}; renderKey++;
   const stage = STAGES.find(s => requested === 'play-' + s.id);
-  const activity = activities.find(item => requested === item.kind || requested === 'play-' + item.kind);
+  const playRoute = /^play-(ear|nail|hair|pimple)(?:-(10|[1-9]))?$/.exec(requested);
+  const activity = activities.find(item => item.kind === (playRoute?.[1] || requested));
+  const level = playRoute?.[2] ? ACTIVITY_STAGES[activity.kind].find(item => item.id === Number(playRoute[2])) : null;
+  if (playRoute && !level && (!store.state.runs[activity.kind] || store.state.plays[activity.kind]?.done)) {
+    go(activity.kind, true);
+    return;
+  }
   route = stage || activity ? requested : (Object.hasOwn(pageTitles, requested) ? requested : 'home');
   if (route === 'guide' && store.state.tutorials.scabFinger) { go('stages', true); return; }
   if ((stage || route === 'stages') && !store.state.tutorials.scabFinger) { go('guide', true); return; }
@@ -250,7 +287,7 @@ function show(requested) {
   window.scrollTo(0,0);
   if (stage) play(stage, false);
   else if (activity && route === activity.kind) activityMenu(activity);
-  else if (activity) playActivity(activity);
+  else if (activity) playActivity(activity, level);
   else if (route === 'guide') play(STAGES[0], true);
   else if (route === 'stages') stages();
   else if (route === 'settings') settings();
