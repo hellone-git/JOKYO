@@ -458,7 +458,6 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
   let skinSurfaces=null,hanging=null,motionPendingSave=false;
   const falling=[];
   let pose=null,holding=false,stroke=null,pinch=null,mouse=false;
-  const contactGraceMs=150;
   let completeCalled=Boolean(saved?.done),loadError=false,initialTime=0;
   let lastRender=0,demoDone=false,lastCommit=0,pendingTouch=false;
   let lastBuzz=-Infinity,buzzing=false;
@@ -517,7 +516,7 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
     canvas.width=Math.round(viewW*dpr);canvas.height=Math.round(viewH*dpr);
     for(const p of points.values()){p.x+=dx;p.y+=dy;}
     if(uv)pose={...project(uv.u,uv.v),grip:1};
-    if(pinch?.weight!==undefined && points.size===2)rebasePinch();
+    if(pinch?.weight!==undefined)rebasePinch();
     stroke=null;
     frameSoon();
   }
@@ -647,18 +646,20 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
     const rect=canvas.getBoundingClientRect();
     return {x:e.clientX-rect.left,y:e.clientY-rect.top};
   }
-  function pairPoint(weight){
+  function pinchPoint(weight){
     const [a,b]=points.values();
+    if(!b)return a;
     return {x:mix(a.x,b.x,weight),y:mix(a.y,b.y,weight)};
   }
-  function samplePair(){
-    if(!pinch || points.size!==2)return;
-    const [a,b]=points.values(),span=Math.hypot(a.x-b.x,a.y-b.y);
+  function samplePinch(){
+    if(!pinch || !points.size)return;
     if(pinch.weight===undefined){
+      if(points.size!==2)return;
+      const [a,b]=points.values(),span=Math.hypot(a.x-b.x,a.y-b.y);
       pinch.widest=Math.max(pinch.widest,span);
       if(span<=96 && (span<=38 || pinch.widest-span>=5)){
         for(const weight of [0,.5,1]){
-          if(!take(pairPoint(weight)))continue;
+          if(!take(pinchPoint(weight)))continue;
           // Keep the material at the finger (or midpoint) that actually caught it.
           pinch.weight=weight;
           pinch.offset={x:0,y:0};
@@ -667,15 +668,14 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
       }
       return;
     }
-    const contact=pairPoint(pinch.weight);
+    const contact=pinchPoint(pinch.weight);
     pull({x:contact.x+pinch.offset.x,y:contact.y+pinch.offset.y});
   }
   function rebasePinch(){
-    const contact=pairPoint(pinch.weight);
+    const contact=pinchPoint(pinch.weight);
     pinch.offset={x:pose.x-contact.x,y:pose.y-contact.y};
   }
   function finishPinch(animate){
-    clearTimeout(pinch?.timer);
     pinch=null;
     release(true,animate);
     if(animate && points.size===1 && !sheet.done)startStroke(points.values().next().value);
@@ -711,17 +711,15 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
   }
   function pointerDown(e){
     if(loadError){load();return;}
-    if(pinch?.deadline!==undefined && performance.now()>=pinch.deadline)finishPinch(true);
-    const returning=pinch?.deadline!==undefined;
+    const returning=points.size===1 && pinch?.weight!==undefined && (holding||hanging);
     if(demo || !sheet || (sheet.done && !returning) || points.size>=2 ||
        points.has(e.pointerId) || (returning && e.pointerType!=='touch') ||
        (e.pointerType==='mouse' && e.button!==0))return;
     e.preventDefault();
+    if(returning && pendingTouch){pendingTouch=false;samplePinch();}
     const p=loc(e);points.set(e.pointerId,p);
     try{canvas.setPointerCapture(e.pointerId);}catch{}
     if(returning){
-      clearTimeout(pinch.timer);
-      delete pinch.deadline;
       rebasePinch();
     }else if(points.size===1){
       mouse=e.pointerType==='mouse';
@@ -730,13 +728,13 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
       stroke=null;
       const [first,second]=points.values();
       pinch={widest:Math.hypot(first.x-second.x,first.y-second.y)};
-      samplePair();
+      samplePinch();
     }
   }
   function pointerMove(e){
     if(!points.has(e.pointerId))return;
     const p=loc(e);points.set(e.pointerId,p);
-    if(pinch){if(points.size===2){pendingTouch=true;frameSoon();}}
+    if(pinch){pendingTouch=true;frameSoon();}
     else if(mouse && (holding||hanging))pull(p);
     else if(stroke){
       for(const sample of e.getCoalescedEvents?.()??[]){
@@ -749,21 +747,19 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
     if(!points.has(e.pointerId))return;
     const normal=e.type==='pointerup';
     if(normal && Number.isFinite(e.clientX)&&Number.isFinite(e.clientY))pointerMove(e);
-    if(normal && pinch && pendingTouch)samplePair();
+    if(pinch && pendingTouch)samplePinch();
     const firstId=points.keys().next().value;
     pendingTouch=false;points.delete(e.pointerId);stroke=null;mouse=false;
     if(points.size===1 && e.pointerType==='touch' && pinch?.weight!==undefined && (holding||hanging)){
       // On return, Map order will be [surviving finger, replacement finger].
       if(e.pointerId===firstId)pinch.weight=1-pinch.weight;
       stopBuzz();
-      pinch.deadline=performance.now()+contactGraceMs;
-      pinch.timer=setTimeout(()=>finishPinch(true),contactGraceMs);
+      rebasePinch();
     }else{
       finishPinch(normal);
     }
   }
   function resetInput(){
-    clearTimeout(pinch?.timer);
     points.clear();stroke=null;pinch=null;mouse=false;pendingTouch=false;release(true,false);
   }
   function finishDemo(){
@@ -799,7 +795,7 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
   function paintFrame(now){
     frame=0;
     if(!alive||document.hidden||!viewW)return;
-    if(pendingTouch){pendingTouch=false;samplePair();}
+    if(pendingTouch){pendingTouch=false;samplePinch();}
     const elapsed=lastRender ? clamp((now-lastRender)/1000,0,1/24) : 1/60;
     lastRender=now;
     if(demo&&sheet&&!demoDone)demoTick(now);
@@ -882,7 +878,6 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
   ro?.observe(canvas);resize();load();
   return ()=>{
     if(!alive)return;
-    clearTimeout(pinch?.timer);
     if(holding||hanging||motionPendingSave)release(true,false);
     stopBuzz();falling.length=0;
     alive=false;points.clear();ro?.disconnect();cancelAnimationFrame(frame);
