@@ -467,32 +467,45 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
   }
   // Some touchscreens report two close fingertips as one moving contact.
   const mergeRadius=38;
-  // A thumb often stays planted while the other fingertip closes the jaws.
-  // Use that planted contact for translation during the pinch. Keep the
-  // accumulated offset so starting a pull cannot snap back to the midpoint.
-  let lastPair=null, aimDx=0, aimDy=0, pivot=null, openingAt=0;
+  // Keep the virtual center of the jaws separate from the live finger spacing.
+  // Either finger can lead or stop halfway through the same closing stroke.
+  let lastPair=null, unmatched=null, aimDx=0, aimDy=0, reopenSpan=0;
   function resetAim(){
-    lastPair=null;aimDx=aimDy=0;pivot=null;
+    lastPair=unmatched=null;aimDx=aimDy=reopenSpan=0;
   }
   function pairPose(){
     const a=points.get(pair[0]);
     const b=merged?{x:a.x+merged.dx,y:a.y+merged.dy}:points.get(pair[1]);
-    const span=Math.hypot(b.x-a.x,b.y-a.y);
+    const span=Math.hypot(b.x-a.x,b.y-a.y),x=(a.x+b.x)/2,y=(a.y+b.y)/2;
     if(lastPair){
-      const ax=a.x-lastPair.a.x,ay=a.y-lastPair.a.y;
-      const bx=b.x-lastPair.b.x,by=b.y-lastPair.b.y;
-      const da=Math.hypot(ax,ay),db=Math.hypot(bx,by);
-      if(pivot===null && !jawsClosed && lastPair.span-span>.45*Math.max(da,db)
-          && Math.min(da,db)<.32*Math.max(da,db)){
-        pivot=da<db?1:-1;
-        openingAt=lastPair.span;
+      const dx=x-lastPair.x,dy=y-lastPair.y,closingBy=lastPair.span-span;
+      // Ignore tiny spacing noise during a parallel two-finger drag.
+      const pinchThreshold=.1*Math.hypot(dx,dy)+1e-6;
+      const closing=closingBy>pinchThreshold && (!jawsClosed || reopenSpan>0);
+      const reopening=closingBy < -pinchThreshold && reopenSpan>0;
+      if(closing || reopening){
+        aimDx-=dx;aimDy-=dy;
+        if(closing && (dx || dy))reopenSpan=Math.max(reopenSpan,lastPair.span);
       }
-      if(pivot!==null){
-        aimDx+=pivot*(ax-bx)/2;aimDy+=pivot*(ay-by)/2;
-        if(span>=openingAt)pivot=null;
+      if(span>=reopenSpan && reopening)reopenSpan=0;
+      // A phone may deliver a parallel drag one contact a frame ahead of
+      // the other. Reconcile the completed pair with its pre-drag center.
+      const movedA=a.x!==lastPair.ax || a.y!==lastPair.ay;
+      const movedB=b.x!==lastPair.bx || b.y!==lastPair.by;
+      if(movedA && movedB)unmatched=null;
+      else if(movedA || movedB){
+        if(!unmatched)unmatched={start:lastPair,firstA:movedA};
+        else if(unmatched.firstA!==movedA){
+          const start=unmatched.start;
+          const relative=Math.hypot((a.x-start.ax)-(b.x-start.bx),(a.y-start.ay)-(b.y-start.by));
+          if(relative<=.1*Math.hypot(x-start.x,y-start.y)+1e-6){
+            aimDx=start.aimDx;aimDy=start.aimDy;reopenSpan=start.reopenSpan;
+          }
+          unmatched=null;
+        }
       }
     }
-    lastPair={a:{...a},b:{...b},span};
+    lastPair={x,y,span,ax:a.x,ay:a.y,bx:b.x,by:b.y,aimDx,aimDy,reopenSpan};
     const shift=p=>({x:p.x+aimDx,y:p.y+aimDy});
     return aligned(gesture.pose(shift(a),shift(b),{width:viewW,height:viewH}));
   }
@@ -742,7 +755,7 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
         else{
           // Real contacts can return in a different order after a sensor merge.
           const old=pose;
-          lastPair=null;pivot=null;merged=null;
+          lastPair=unmatched=null;reopenSpan=0;merged=null;
           const next=pairPose();
           resizeDx+=old.x-next.x;resizeDy+=old.y-next.y;
         }
@@ -788,7 +801,7 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
       const ended=points.get(e.pointerId);
       if(!merged && e.pointerType==='touch' && points.size===2 && other &&
           Math.hypot(ended.x-other.x,ended.y-other.y)<=mergeRadius){
-        lastPair=null;pivot=null;
+        lastPair=unmatched=null;reopenSpan=0;
         pair=pair.filter(id=>id!==e.pointerId);
         merged={dx:ended.x-other.x,dy:ended.y-other.y};
       }else{
