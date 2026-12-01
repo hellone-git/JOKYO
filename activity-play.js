@@ -1,7 +1,7 @@
 import {HAIR_RELEASE_MS, hairReleasePose} from './activity-hair.js';
 import {waxPeelProgress,waxExcursion,waxEdgePulse} from './activity-ear.js';
 import { createActivityArt } from './activity-art.js';
-import {getIdleTool, matchHandles, positionPads, positionTool, shiftTool, fromTweezersPose, usesScabTweezers} from './activity-tool.js';
+import {getIdleTool, matchHandles, positionPads, shiftTool, aimAtContact, fromTweezersPose, usesScabTweezers} from './activity-tool.js';
 import {CLOSED_SPACING, REST_SPACING, MAX_SPACING, createTweezersControl, gripForSpacing} from './tweezers.js';
 
 const clamp = (value, low = 0, high = 1) => Math.min(high, Math.max(low, value));
@@ -15,7 +15,7 @@ const FULL_CORE_HOLD_MS=180;
 const idleCue = {
   ear: '耳垢にピンセットの先を合わせ、持ち手の2本指を寄せてください。',
   nail: '2本指で持ち手を動かし、ピンセットの先で爪の端のゴミを挟んでください。',
-  hair: '幅の広い毛抜きの先を毛に合わせ、2本指を寄せてください。',
+  hair: 'ピンセットの先を毛に合わせ、2本指を寄せてください。',
   pimple: '画面のどこかに2本指を置き、画面上の指で白いふくらみを左右から押してください。'
 };
 const mouseCue = {
@@ -193,8 +193,7 @@ export async function startActivity({
       // camera projection. Use the same normalized metric across candidates.
       let proximity=art.hitDistance?.(i,tool,progress[i],chipped[i]);
       if(proximity==null){
-        const t=gripPoint(i),flat=kind==='hair'?4.1*tool.scale:0;
-        const dx=Math.max(0,Math.abs(tool.x-t.x)-flat);
+        const t=gripPoint(i),dx=tool.x-t.x;
         const radius=art.targets[i].contactRadius ?? (kind==='ear'?6:4);
         proximity=Math.hypot(dx,tool.y-t.y)/(radius*1.05);
       }
@@ -206,15 +205,9 @@ export async function startActivity({
     return Array.from(contacts.entries(),([id,e])=>({id,x:e.clientX-rect.left,y:e.clientY-rect.top,mouse:e.pointerType!=='touch'}));
   }
   function aimMouse(p,closed) {
-    if(scabTool){
-      const at=getIdleTool(kind,rect.width,rect.height,p,leftHanded);
-      const spacing=closed?mouseSpacing:Math.max(mouseSpacing,REST_SPACING);
-      return fromTweezersPose(kind,{...at,spacing,grip:gripForSpacing(spacing),contacts:at.handles},at);
-    }
-    const centered=shiftTool(tool,p.x-tool.x,p.y-tool.y);
-    const gap=closed ? centered.closeSpan*.96 : centered.restSpan;
-    const nx=-Math.sin(centered.angle), ny=Math.cos(centered.angle), mid=centered.center;
-    return positionTool(kind,[plus(mid,nx*gap/2,ny*gap/2),plus(mid,-nx*gap/2,-ny*gap/2)],centered);
+    const at=getIdleTool(kind,rect.width,rect.height,p,leftHanded);
+    const spacing=closed?mouseSpacing:Math.max(mouseSpacing,REST_SPACING);
+    return fromTweezersPose(kind,{...at,spacing,grip:gripForSpacing(spacing),contacts:at.handles},at);
   }
   function setBinding(pickup=false) {
     const touches=samples(), previous=binding;
@@ -233,22 +226,19 @@ export async function startActivity({
         break;
       }
     }
-    // Only a new pickup repositions the instrument. Align both metal rails
-    // exactly to the measured touches, including a slightly off-center landing.
     if(scabTool && touches.length===2){
       const keep=!!active || previous?.continued || (!pickup && previous);
       const native=scabTool.start(touches[0],touches[1],rect,keep?tool:null);
       tool=fromTweezersPose(kind,native,tool);
-    }else if(kind==='hair' && !active && touches.length===2 && pickup) {
-      const hs=tool.handles.slice();
-      touches.forEach((p,i)=>hs[slots[i]]={x:p.x,y:p.y});
-      const wide=Math.max(0,distance(...hs)-tool.restSpan);
-      tool=positionTool(kind,hs,{...tool,restSpan:tool.restSpan+wide,closeSpan:tool.closeSpan+wide});
+      if(active && keep) {
+        // A replacement finger repositions the grip immediately; its arrival
+        // alone does not pull a root or peel a strip from the skin.
+        active.inputOffset={x:active.point.x-tool.x,y:active.point.y-tool.y};
+      }
     }
     const continued=!!scabTool && !!previous && touches.length===1 &&
       (previous.touches.length===2 || previous.continued) && tool.spacing<=CLOSED_SPACING;
-    binding={touches,slots,base:tool,continued,
-      moveSingle:!!active || continued || (!scabTool && (kind==='pimple' ? !pickup : distance(touches[0],tool.handles[slots[0]])<29*tool.scale))};
+    binding={touches,slots,base:tool,continued,moveSingle:!!active || continued};
   }
   function moveTool(now) {
     if(!binding || !tool)return;
@@ -265,18 +255,12 @@ export async function startActivity({
       }
       return;
     }
-    if(current.length===1 && kind!=='pimple') {
-      if(binding.moveSingle){
-        const dx=p.x-u.x,dy=p.y-u.y;
-        if(scabTool){
-          const handles=base.handles.map(tip=>plus(tip,dx,dy));
-          tool=fromTweezersPose(kind,scabTool.pose(...handles,rect),base);
-        }else tool=shiftTool(base,dx,dy);
-      }
-      return;
-    }
     if(scabTool){
-      tool=fromTweezersPose(kind,scabTool.pose(current[0],current[1],rect),base);
+      if(current.length===2)tool=fromTweezersPose(kind,scabTool.pose(...current,rect),base);
+      else if(binding.moveSingle){
+        const handles=base.handles.map(tip=>plus(tip,p.x-u.x,p.y-u.y));
+        tool=fromTweezersPose(kind,scabTool.pose(...handles,rect),base);
+      }
       return;
     }
     const handles=base.handles.slice();
@@ -284,7 +268,7 @@ export async function startActivity({
       const slot=slots[i];
       handles[slot]=plus(base.handles[slot],touch.x-touches[i].x,touch.y-touches[i].y);
     });
-    tool=kind==='pimple' ? positionPads(handles,base) : positionTool(kind,handles,base,tool.angle);
+    tool=positionPads(handles,base);
   }
   function pressContact(index) {
     const at=gripPoint(index), [left,right]=tool.padTips;
@@ -304,7 +288,7 @@ export async function startActivity({
     progress[index] = next;
     dirty = true;
   }
-  // A rooted hair and the plucker tip move with the skin. The handles still
+  // A rooted hair and the tweezer tip move with the skin. The handles still
   // follow the actual contacts; strain here never lengthens the hair itself.
   function hairExcursion() {
     const dx=active.point.x-active.start.x,dy=active.point.y-active.start.y;
@@ -343,6 +327,7 @@ export async function startActivity({
     pending={id:[kind,index,variant].filter(v => v !== undefined).join('-'),kind,index};
     if (variant) pending.variant=variant;
     if (stage) {pending.level=stage.id;pending.material=material(index);}
+    if(kind==='ear' && stage?.targets[index]?.legacyCoatBand!=null)pending.canalSpecimen=true;
     if(kind==='nail' && art.specimenProfile)pending.nailProfile=art.specimenProfile(index);
     dirty = true;
     save();
@@ -475,7 +460,7 @@ export async function startActivity({
   }
   function advance(now,closing) {
     if(!active)return;
-    active.point={x:tool.x,y:tool.y};
+    active.point=active.inputOffset?plus(tool,active.inputOffset.x,active.inputOffset.y):{x:tool.x,y:tool.y};
     if(!active.detached) {
       if(kind==='pimple')squeeze(closing);
       else pull();
@@ -509,20 +494,14 @@ export async function startActivity({
           if((mousePress || touches.length===2) && compression!==null && closing)begin(focusIndex);
         }
       } else {
-        const closed=scabTool?tool.spacing<=CLOSED_SPACING+1e-6:tool.gap<=1.4*tool.scale;
-        if(scabTool?!closed:tool.gap>3.8*tool.scale)jawsClosed=false;
+        const closed=tool.spacing<=CLOSED_SPACING+1e-6;
+        if(!closed)jawsClosed=false;
         if((mouse || touches.length===2) && !jawsClosed && closed){
           jawsClosed=true;
           const i=nearestJaw();
           if(i>=0)begin(i);
         }
       }
-    }
-    if(active && kind==='hair'){
-      // A compact grip can be reported as one or two contacts. Keep the spring
-      // engaged around the specimen as both underlying handles track the hand.
-      const bite=(kind==='hair'?.5:1.3)*tool.scale, nx=-Math.sin(tool.angle),ny=Math.cos(tool.angle);
-      tool={...tool,gap:bite,jawTips:[plus(tool,nx*bite/2,ny*bite/2),plus(tool,-nx*bite/2,-ny*bite/2)]};
     }
     advance(now,closing);
     requestPaint();
@@ -533,7 +512,6 @@ export async function startActivity({
     if(contacts.size||active||pending)resetInput();
     if(finished)return;
     tool=null;binding=null;tap=null;jawsClosed=false;
-    scabTool?.reset?.();
     art.setDepth(next);dirty=true;save();reportDepth();
     ensureTool();idle();requestPaint();
   }
@@ -547,7 +525,7 @@ export async function startActivity({
   function release() {
     const hadDetached=Boolean(pending), chipOnly=pending?.variant==='chip';
     if(kind==='ear' && active && tool){
-      const held=active.waxCarry?plus(tool,active.waxCarry.x,active.waxCarry.y):attachedWaxTip(active,progress[active.index]);
+      const held=active.waxCarry?plus(active.point,active.waxCarry.x,active.waxCarry.y):attachedWaxTip(active,progress[active.index]);
       tool=shiftTool(tool,held.x-tool.x,held.y-tool.y);
     }
     const pop=active?.detached && hairPops.get(active.index);
@@ -559,17 +537,7 @@ export async function startActivity({
     settle();active=null;binding=null;mousePress=null;jawsClosed=false;
     if(hadDetached && hasOverview)focus(null);
     else if(kind==='pimple'){if(!expressing){tool=null;ensureTool();}}
-    else if(scabTool && tool)tool=getIdleTool(kind,rect.width,rect.height,tool,leftHanded);
-    else if(tool) {
-      const nx=-Math.sin(tool.angle),ny=Math.cos(tool.angle);
-      const neutral=getIdleTool(kind,rect.width,rect.height,{x:tool.x,y:tool.y},leftHanded);
-      const half=neutral.restSpan/2, mid=tool.center;
-      tool=positionTool(kind,[plus(mid,nx*half,ny*half),plus(mid,-nx*half,-ny*half)],{...neutral,angle:tool.angle});
-      const points=[...tool.handles,...tool.jawTips], margin=11*tool.scale;
-      const fit=(axis,size)=>Math.max(0,margin-Math.min(...points.map(p=>p[axis]))) -
-        Math.max(0,Math.max(...points.map(p=>p[axis]))-size+margin);
-      tool=shiftTool(tool,fit('x',rect.width),fit('y',rect.height));
-    }
+    else if(tool)tool=getIdleTool(kind,rect.width,rect.height,tool,leftHanded);
     if(dirty)save();
     if(!collected.every(Boolean)){
       if(chipOnly)say('欠けた薄片を引き出しに入れました。残った縁をつまみ直してください。');
@@ -638,7 +606,7 @@ export async function startActivity({
     }
     if(scabTool && contacts.size===2){
       // The two moves from one touch sample arrive separately. Evaluate them
-      // together so a symmetric pinch is not mistaken for a planted thumb.
+      // together to avoid testing a half-delivered squeeze against the skin.
       const previous=waitingFinger;waitingFinger=e.pointerId;
       if(previous===null || previous===e.pointerId){requestPaint();return;}
       waitingFinger=null;
@@ -675,6 +643,7 @@ export async function startActivity({
       if(active){
         for(const p of [active.point,active.start,active.gripOffset]){p.x*=sx;p.y*=sy;}
         if(active.waxCarry){active.waxCarry.x*=sx;active.waxCarry.y*=sy;}
+        if(active.inputOffset){active.inputOffset.x*=sx;active.inputOffset.y*=sy;}
       }
       for(const pop of hairPops.values()){
         pop.dx*=sx;pop.dy*=sy;pop.exitX*=sx;pop.exitY*=sy;pop.freeX*=sx;pop.freeY*=sy;
@@ -682,13 +651,10 @@ export async function startActivity({
       if(tool){
         const hs=tool.handles.map(p=>({x:p.x*sx,y:p.y*sy}));
         if(kind==='pimple')tool=positionPads(hs,tool);
-        else if(scabTool){
+        else if(contacts.size && active) {
           const scaled={...tool,x:tool.x*sx,y:tool.y*sy,contacts:hs};
           tool=fromTweezersPose(kind,scaled,{...tool,width:next.width,height:next.height});
-        }else {
-          const m=getIdleTool(kind,next.width,next.height,{x:tool.x*sx,y:tool.y*sy},leftHanded);
-          tool=positionTool(kind,hs,m);
-        }
+        }else tool=getIdleTool(kind,next.width,next.height,{x:tool.x*sx,y:tool.y*sy},leftHanded);
       }
     }
     rect=next;
@@ -705,15 +671,16 @@ export async function startActivity({
     ensureTool();
     let held=null, visibleTool=tool;
     if(g){
+      if(scabTool && g.inputOffset)visibleTool=aimAtContact(tool,g.point);
       if(kind==='hair' && (!g.detached || hairPops.has(g.index))){
         const pop=hairPops.get(g.index);
-        const shift=pop ? hairReleasePose(pop,now,tool.x-g.start.x,tool.y-g.start.y) : hairExcursion();
+        const shift=pop ? hairReleasePose(pop,now,g.point.x-g.start.x,g.point.y-g.start.y) : hairExcursion();
         const x=g.start.x+shift.x, y=g.start.y+shift.y;
-        visibleTool={...tool,x,y,jawTips:tool.jawTips.map(p=>plus(p,x-tool.x,y-tool.y))};
+        visibleTool=aimAtContact(tool,{x,y});
       }
       if(kind==='ear'){
-        const contact=g.detached?plus(tool,g.waxCarry.x,g.waxCarry.y):attachedWaxTip(g,progress[g.index]);
-        visibleTool={...tool,...contact,jawTips:tool.jawTips.map(p=>plus(p,contact.x-tool.x,contact.y-tool.y))};
+        const contact=g.detached?plus(g.point,g.waxCarry.x,g.waxCarry.y):attachedWaxTip(g,progress[g.index]);
+        visibleTool=aimAtContact(tool,contact);
       }
       const t=art.targets[g.index],x=visibleTool.x/rect.width,y=visibleTool.y/rect.height;
       const exposure=clamp(progress[g.index]);

@@ -7,8 +7,8 @@ import { ACTIVITY_STAGES } from './activity-stages.js';
 
 const activities = [
   {kind:'ear', name:'耳垢', method:'ピンセット', instruction:'画面下のバーで耳の外側から奥へ進みます。見つけた耳垢をつまみ、壁から離す向きに引いてください。', complete:'耳垢を取り終えました'},
-  {kind:'nail', name:'爪の間のゴミ', method:'ピンセット', instruction:'爪の下に透けて見えるゴミは、爪先から出ている部分をつまんで引き出します。', complete:'爪の間のゴミが取れました'},
-  {kind:'hair', name:'生えかけの毛', method:'毛抜き', instruction:'短い毛を一本ずつつまみ、生えている向きに引き抜きます。', complete:'毛をすべて抜きました'},
+  {kind:'nail', name:'爪の間のゴミ', method:'ピンセット', instruction:'足の親指の爪先から少し出ているゴミをつまみ、爪の外へ引き出します。', complete:'爪の間のゴミが取れました'},
+  {kind:'hair', name:'生えかけの毛', method:'ピンセット', instruction:'ピンセットの先で短い毛を一本ずつつまみ、生えている向きに引き抜きます。', complete:'毛をすべて抜きました'},
   {kind:'pimple', name:'白ニキビ', method:'指', instruction:'画面の好きな位置に2本指を置き、画面の指先で白ニキビを左右から押します。芯が根元まで出ると自動で取れます。硬い芯は、指をゆるめて押し直してください。', complete:'白い芯を取り終えました'}
 ];
 
@@ -193,7 +193,7 @@ function playActivity(activity, stage) {
   const key = renderKey;
   const run = store.resumeStage(id) || store.startStage(id);
   const saved = store.state.plays[id];
-  const tutorial = (kind === 'hair' ? 'tools-v25-' : 'tools-v29-') + kind;
+  const tutorial = (kind === 'pimple' ? 'tools-v29-' : 'tools-v30-') + kind;
   const abort = new AbortController();
   let controller, resetOpen = false;
   app.innerHTML = `<section class="play-shell"><header class="play-bar">

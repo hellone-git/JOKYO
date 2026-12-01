@@ -1,19 +1,20 @@
-// Measured on the 768 × 1152 nail photograph, from left crease to right.
-// Drawing and touch clipping both use this piecewise-linear silhouette.
-const rimStart=.195, step=.02;
-const rimY=[.5833,.5972,.6068,.6120,.6181,.6233,.6250,.6302,.6293,.6311,.6337,
-  .6337,.6345,.6345,.6354,.6354,.6354,.6372,.6337,.6354,.6319,.6302,.6285,
-  .6302,.6250,.6215,.6181,.6146,.6094,.6024,.5964];
+// Distal free edge on the original 1024 × 1536 first-person right-foot photo.
+// The nail plate is BELOW this curve; the tips emerge toward the top.
+const rimStart=267/1024, step=16/1024;
+const rimY=[481,469,459,452,447,443,440,437,435,433,432,431,
+  432,432,434,435,438,441,445,449,456,462,471,483].map(y=>y/1536);
 const rimEnd=rimStart+step*(rimY.length-1);
 const cells={straight:0,spread:1,fluff:2,grime:3,crumb:3,hangnail:4,sheet:5};
 const clamp=(n,a,b)=>Math.max(a,Math.min(b,n));
+export const nailRimX=fraction=>rimStart+fraction*(rimEnd-rimStart);
 export function nailRimAt(x) {
   const u=clamp((x-rimStart)/step,0,rimY.length-1), i=Math.floor(u);
   return rimY[i]+(rimY[Math.min(i+1,rimY.length-1)]-rimY[i])*(u-i);
 }
 // The original one-piece collection remains independently resumable.
-export const legacyNailStage={id:0,focus:.60,rimCoverage:0,targets:[{
-  x:.616,y:nailRimAt(.616),w:22,h:9,shape:'straight',material:'straight',dirX:.25,dirY:Math.sqrt(1-.25*.25)
+const legacyX=nailRimX(.70);
+export const legacyNailStage={id:0,focus:.32,rimCoverage:0,targets:[{
+  x:legacyX,y:nailRimAt(legacyX),w:22,h:9,shape:'straight',material:'straight',dirX:.25,dirY:-Math.sqrt(1-.25*.25)
 }]};
 function randomStream(seed) {
   return () => {
@@ -123,7 +124,7 @@ function specimen(atlas,m,level,index,spreadLeft,spreadRight,s,needMask=true) {
 export function nailDrawerBounds(mark,profile) {
   const depth=mark.w+.45*mark.h+7, half=Math.max(3,mark.h*.52+3);
   const l=Math.max(profile.left,half),r=Math.max(profile.right,half);
-  return [l+r+12+Math.abs(mark.dirX)*(depth+8), depth*mark.dirY+(l+r)*Math.abs(profile.slope)+14];
+  return [l+r+12+Math.abs(mark.dirX)*(depth+8), depth*Math.abs(mark.dirY)+(l+r)*Math.abs(profile.slope)+14];
 }
 const drawerTiles=new Map();
 export function drawNailDrawerPiece(ctx,piece,mark,atlas,w,h) {
@@ -137,10 +138,12 @@ export function drawNailDrawerPiece(ctx,piece,mark,atlas,w,h) {
   const data=drawerTiles.get(key),slope=profile.slope||0;
   const u0=-data.ox,v0=-data.oy,du=data.tile.width/data.density,dv=data.tile.height/data.density;
   const centerX=u0+du/2+mark.dirX*(v0+dv/2);
-  const centerY=slope*(u0+du/2)+mark.dirY*(v0+dv/2);
+  // Older drawer pieces were extracted downward from the previous photograph.
+  const dirY=profile.dirY??Math.abs(mark.dirY);
+  const centerY=slope*(u0+du/2)+dirY*(v0+dv/2);
   const [boxW,boxH]=nailDrawerBounds(mark,profile);
   ctx.save();ctx.scale(w/boxW,h/boxH);ctx.translate(-centerX,-centerY);
-  ctx.transform(1,slope,mark.dirX,mark.dirY,0,0);
+  ctx.transform(1,slope,mark.dirX,dirY,0,0);
   ctx.drawImage(data.tile,u0,v0,du,dv);ctx.restore();
 }
 
@@ -155,9 +158,11 @@ export function createNailField(canvas,stage,background,atlas,drawTool) {
     if(w===width&&h===height&&ratio===dpr)return;
     width=w;height=h;dpr=ratio;
     canvas.width=Math.round(w*dpr);canvas.height=Math.round(h*dpr);
-    const zoom=Math.min(Math.max(w/background.width,h/background.height),w/(background.width*.79),h/(background.height*.48));
+    // Fill the field while keeping the full width of the big nail in view, even
+    // on very tall phones. Landscape is a closer crop around the same free edge.
+    const zoom=Math.min(Math.max(w/background.width,h/background.height),w/(background.width*.64));
     imageW=background.width*zoom;imageH=background.height*zoom;
-    left=(w-imageW)/2;top=imageH>=h?clamp(h*.53-imageH*stage.focus,h-imageH,0):(h-imageH)/2;
+    left=(w-imageW)/2;top=imageH>=h?clamp(h*.48-imageH*stage.focus,h-imageH,0):(h-imageH)/2;
     scale=clamp(Math.min(w,h)/380,.72,1.65);
     pieces=stage.targets.map((m,i)=>{
       const rank=order.findIndex(item=>item.i===i);
@@ -170,7 +175,7 @@ export function createNailField(canvas,stage,background,atlas,drawTool) {
       const spec=specimen(atlas,m,stage.id,i,sx,ex,scale);
       const slope=(nailRimAt(m.x+.005)-nailRimAt(m.x-.005))/.010*imageH/imageW;
       const determinant=m.dirY-slope*m.dirX;
-      return {...spec,m,slope,determinant,profile:{left:sx/scale,right:ex/scale,slope},
+      return {...spec,m,slope,determinant,profile:{left:sx/scale,right:ex/scale,slope,dirY:m.dirY},
         rootX:left+m.x*imageW,rootY:top+nailRimAt(m.x)*imageH,
         // Moving a tile by this distance leaves its very back clear of the rim.
         travel:spec.depth+5*scale};
@@ -184,7 +189,7 @@ export function createNailField(canvas,stage,background,atlas,drawTool) {
     // distal patch at a lower resolution; the surface photo stays sharp.
     const sampling=.68/scale, inset=.012;
     const x=left+(rimStart-inset)*imageW, right=left+(rimEnd+inset)*imageW;
-    const y=top+Math.min(...rimY)*imageH-70*scale, bottom=top+Math.max(...rimY)*imageH+2*scale;
+    const y=top+Math.min(...rimY)*imageH-2*scale, bottom=top+Math.max(...rimY)*imageH+70*scale;
     const buffer=document.createElement('canvas'), mask=document.createElement('canvas');
     mask.width=buffer.width=Math.ceil((right-x)*sampling);
     mask.height=buffer.height=Math.ceil((bottom-y)*sampling);
@@ -195,7 +200,7 @@ export function createNailField(canvas,stage,background,atlas,drawTool) {
       // At the lateral folds the surrounding skin obscures the nail.
       const side=clamp(Math.min(sourceX-rimStart,rimEnd-sourceX)/.016,0,1);
       for(let row=0;row<mask.height;row++) {
-        const depth=(rim-y-(row+.5)/sampling)/scale;
+        const depth=(y+(row+.5)/sampling-rim)/scale;
         if(depth<0||depth>68)continue;
         // The free edge transmits more of the compacted dust. The pink bed
         // and the thickness of the nail progressively obscure deeper fibres.
@@ -220,7 +225,7 @@ export function createNailField(canvas,stage,background,atlas,drawTool) {
   }
   function hitDistance(i,tool,progress=0) {
     resize();const p=pieces[i],o=origin(p,progress),tol=targets[i].contactRadius;
-    if(tool.y<rimScreenY(tool.x)-.5*scale)return Infinity;
+    if(tool.y>rimScreenY(tool.x)+.5*scale)return Infinity;
     // Only protruding fibres can meet the jaws, even when the buried part is
     // visible through the nail. Probe the actual material alpha at its rim.
     let d=Infinity;
@@ -229,7 +234,7 @@ export function createNailField(canvas,stage,background,atlas,drawTool) {
       const dx=j*sample,dy=k*sample,sq=dx*dx+dy*dy;
       if(sq>=d||sq>tol*tol)continue;
       const x=tool.x+dx,y=tool.y+dy;
-      if(y<rimScreenY(x)||localPixel(p,x-o.x,y-o.y)<52)continue;
+      if(y>rimScreenY(x)||localPixel(p,x-o.x,y-o.y)<52)continue;
       d=sq;
     }
     if(!Number.isFinite(d))return Infinity;
@@ -237,19 +242,19 @@ export function createNailField(canvas,stage,background,atlas,drawTool) {
     return .90*Math.sqrt(d)/tol+.09*Math.min(1,Math.hypot(tool.x-tip.x*width,tool.y-tip.y*height)/(3*tol));
   }
   function drawBackground() {
-    // Mirror the peripheral photograph if fitting the entire rim leaves a margin.
-    for(let row=Math.floor(-top/imageH);row<Math.ceil((height-top)/imageH);row++)
-      for(let col=Math.floor(-left/imageW);col<Math.ceil((width-left)/imageW);col++){
-        const flipX=Math.abs(col)%2,flipY=Math.abs(row)%2;
-        ctx.save();ctx.translate(left+(col+flipX)*imageW,top+(row+flipY)*imageH);
-        ctx.scale(flipX?-1:1,flipY?-1:1);
-        ctx.drawImage(background,0,0,imageW,imageH);ctx.restore();
-      }
+    // On exceptionally tall screens, fill the top with fabric and the bottom
+    // with skin from the same photograph. Do not duplicate the toe itself.
+    const sw=background.width,sh=background.height;
+    if(top>0) {
+      ctx.drawImage(background,0,0,sw,1,left,0,imageW,top+1);
+      ctx.drawImage(background,0,sh-1,sw,1,left,top+imageH-1,imageW,height-top-imageH+1);
+    }
+    ctx.drawImage(background,left,top,imageW,imageH);
   }
   function clipAtRim(skinSide) {
     ctx.beginPath();ctx.moveTo(0,rimScreenY(0));
     rimY.forEach((y,i)=>ctx.lineTo(left+(rimStart+i*step)*imageW,top+y*imageH));
-    const end=skinSide?height:0;
+    const end=skinSide?0:height;
     ctx.lineTo(width,rimScreenY(width));ctx.lineTo(width,end);ctx.lineTo(0,end);ctx.closePath();ctx.clip();
   }
   function paintTile(p,o,destination) {

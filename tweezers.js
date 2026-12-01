@@ -40,51 +40,27 @@ export function createToolGesture(leftHanded=false) {
     if(openingOffset===null)openingOffset=Math.max(0,rawSpacing-MAX_SPACING);
     const spacing=clamp(rawSpacing-openingOffset,CLOSED_SPACING,MAX_SPACING);
     const midX=(a.x+b.x)*.5,midY=(a.y+b.y)*.5;
-    const x=bounds?clamp(midX,0,bounds.width):midX;
-    const y=bounds?clamp(midY,0,bounds.height):midY;
-    // Shorten equally on both axes near the left or top border, preserving 45°.
-    const nearSide=bounds?(leftHanded?bounds.width-x:x):diagonalOffset;
+    // Clamp the jaw reach at an edge, never the measured handle midpoint.
+    // Pointer capture can deliver positions just outside the play field.
+    const nearSide=bounds?(leftHanded?bounds.width-midX:midX):diagonalOffset;
     const farSide=bounds?bounds.width-nearSide:diagonalOffset;
-    const offset=bounds?Math.min(diagonalOffset,nearSide,y,2*farSide,2*(bounds.height-y)):diagonalOffset;
-    return {x:x+direction*offset,y:y-offset,midX,midY,spacing,rawSpacing,reach:offset/Math.SQRT1_2,
+    const offset=bounds?Math.max(0,Math.min(diagonalOffset,nearSide,midY,2*farSide,2*(bounds.height-midY))):diagonalOffset;
+    return {x:midX+direction*offset,y:midY-offset,midX,midY,spacing,rawSpacing,reach:offset/Math.SQRT1_2,
             rotation:direction*Math.PI/4,grip:gripForSpacing(spacing),contacts:[a,b]};
   }
   return {pose,reset,resume};
 }
 
-// Aim from the planted fingertip during an asymmetric pinch. The accumulated
-// offset stays in place on the next pull, as in the original scab instrument.
+// Retouching calibrates only the spring. The serrated grip always tracks
+// the current contacts, including a pinch with one finger held still.
 export function createTweezersControl(leftHanded=false) {
   const gesture=createToolGesture(leftHanded);
-  let last=null, pivot=0, openingAt=0, aimX=0, aimY=0, offsetX=0, offsetY=0;
-  function pose(a,b,bounds){
-    const span=Math.hypot(b.x-a.x,b.y-a.y);
-    if(last){
-      const ax=a.x-last.a.x,ay=a.y-last.a.y,bx=b.x-last.b.x,by=b.y-last.b.y;
-      const da=Math.hypot(ax,ay),db=Math.hypot(bx,by),max=Math.max(da,db);
-      if(!pivot && last.spacing>CLOSED_SPACING && last.span-span>.45*max && Math.min(da,db)<.32*max){
-        pivot=da<db?1:-1;openingAt=last.span;
-      }
-      if(pivot){
-        aimX+=pivot*(ax-bx)/2;aimY+=pivot*(ay-by)/2;
-        if(span>=openingAt)pivot=0;
-      }
-    }
-    const shifted=p=>({x:p.x+aimX,y:p.y+aimY});
-    const next=gesture.pose(shifted(a),shifted(b),bounds);
-    last={a:{x:a.x,y:a.y},b:{x:b.x,y:b.y},span,spacing:next.spacing};
-    return {...next,x:next.x+offsetX,y:next.y+offsetY,contacts:[a,b]};
-  }
   function start(a,b,bounds,previous){
-    last=null;pivot=0;aimX=0;aimY=0;offsetX=0;offsetY=0;
     if(previous)gesture.resume(Math.hypot(a.x-b.x,a.y-b.y),previous.spacing);
     else gesture.reset();
-    const first=pose(a,b,bounds);
-    if(!previous)return first;
-    offsetX=previous.x-first.x;offsetY=previous.y-first.y;
-    return {...first,x:previous.x,y:previous.y};
+    return gesture.pose(a,b,bounds);
   }
-  return {start,pose};
+  return {start,pose:gesture.pose};
 }
 
 export function toolPose(a,b,bounds) {
@@ -360,12 +336,12 @@ export function drawTweezers(ctx,pose) {
   if(!pose||!Number.isFinite(pose.x+pose.y))return;
   const rest=!!pose.atRest;
   const spacing=clamp(pose.spacing??CLOSED_SPACING,CLOSED_SPACING,MAX_SPACING);
-  const angle=pose.rotation??TOOL_ANGLE,reach=clamp(pose.reach??FINGER_OFFSET,0,FINGER_OFFSET);
+  const angle=pose.rotation??TOOL_ANGLE,reach=Math.max(0,pose.reach??FINGER_OFFSET);
   const scale=clamp(pose.displayScale??1,.15,2.5);
   const density=clamp(Math.hypot(ctx.getTransform().a,ctx.getTransform().b)||1,1,1.75);
   let stamp=cachedTool.get(ctx);
   if(!stamp){stamp={};cachedTool.set(ctx,stamp);}
-  const key=[Math.round(spacing*9),Math.round(reach*9),rest?1:0,angle,scale,density].join('/');
+  const key=[Math.round(spacing*9),reach,rest?1:0,angle,scale,density].join('/');
   if(stamp.key!==key){
     stamp.bitmap?.close?.();stamp.bitmap=null;stamp.repeats=0;
     renderToolStamp(stamp,spacing,reach,angle,rest,scale,density);stamp.key=key;

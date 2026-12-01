@@ -1,6 +1,5 @@
-import { coatBands } from './ear-camera.js';
 import { FACE_SPOTS } from './activity-face-spots.js';
-import { nailRimAt } from './activity-nail.js';
+import { nailRimAt, nailRimX } from './activity-nail.js';
 
 const radians = degrees => degrees * Math.PI / 180;
 function mark(x, y, pullDegrees, w, h, material, resistance, extra = {}) {
@@ -90,43 +89,48 @@ const ear = waxLevels.map(([name, pieces], i) => {
     return mark(p.x,p.y,p.pull,p.width,p.height,material,tenacious?1.9+i*.035:p.resistance,
       {angle:radians(p.rotation),wall:p.position,plane,depth,tenacious});
   });
-  // These are additional pieces, so the indices of all pre-camera saved
-  // deposits, including partially fractured flakes, stay stable.
-  const bands=i>=8?[0,1,2]:i===7?[0,1]:i===6?[1]:[];
-  for(const band of bands){
-    const [l,t,r,b]=coatBands[band],x=(l+r)/2,y=(t+b)/2;
-    const angle=Math.atan2(.5-y,.5-x)*180/Math.PI;
-    targets.push(mark(x,y,angle,(r-l)*380,(b-t)*570,material,
-      material==='wet'?2.16:1.23,{wall:'auricle',plane:'outer',depth:0,coatBand:band,tenacious:material==='wet'}));
+  // Keep v29's indices and earned pieces. Each vacated outside slot now holds
+  // a specimen inside the canal, including a single large plug at its far end.
+  const oldBands=i>=8?[0,1,2]:i===7?[0,1]:i===6?[1]:[];
+  if(oldBands.length){
+    const width=[.24,.285,.34,.37][i-6], height=[.16,.19,.225,.25][i-6];
+    targets.push(mark(.482,.507,-90,width*400,height*600,material,material==='wet'?2.16:1.23,
+      {wall:'deep canal',plane:'canal',depth:.96,plug:true,spanX:width,spanY:height,
+       legacyCoatBand:oldBands[0],tenacious:material==='wet'}));
+    if(oldBands.length>1)targets.push(mark(.335,.412,36,38,23,material,1.14,
+      {wall:'left upper canal',plane:'canal',depth:.82,angle:radians(-51),legacyCoatBand:oldBands[1]}));
+    if(oldBands.length>2)targets.push(mark(.663,.59,-147,43,28,material,1.23,
+      {wall:'right lower canal',plane:'canal',depth:.88,angle:radians(61),legacyCoatBand:oldBands[2]}));
   }
-  const names={6:'外耳に重なる薄片',7:'耳のひだにこびりつく耳垢',8:'耳を覆う乾いた層',9:'耳全体を覆う粘りの強い耳垢'};
+  const names={6:'鼓膜の手前に詰まった乾いた塊',7:'奥にはまった湿った耳垢',
+    8:'耳の穴をふさぐ乾いた耳垢',9:'耳の穴をふさぐ粘った耳垢'};
   return stage('ear',i+1,names[i]||name,'ear-canal',.5,targets,
-    {wax:material,previewDepth:bands.length?0:targets[0].depth});
+    {wax:material,previewDepth:oldBands.length?.96:targets[0].depth});
 });
 
-// Position x is measured along the photographed free edge. Even the short
-// bits sit behind this line; their individual tips emerge on the skin side.
-function nailTarget(x, material, w, h, pull, resistance=1, extra={}) {
-  const outward = 90+(pull-90)*.52;
-  return mark(x,nailRimAt(x),outward,w,h,material,resistance,extra);
+// Position is a fraction along the photographed distal edge, from left to right.
+// A positive tilt pulls up and right, a negative tilt up and left.
+function nailTarget(position, material, w, h, tilt, resistance=1, extra={}) {
+  const x=nailRimX(position);
+  return mark(x,nailRimAt(x),tilt-90,w,h,material,resistance,extra);
 }
 const nailLevels = [
-  ['一本の黒い繊維', [nailTarget(.50,'straight',36,6,84,.78)]],
-  ['爪先の短い糸くず', [nailTarget(.40,'straight',22,6,94,.83),nailTarget(.58,'straight',18,5,77,.88)]],
-  ['横に寝た平たい繊維', [nailTarget(.42,'spread',39,7,16,1.02),nailTarget(.65,'straight',23,6,102,.88)]],
-  ['ふわふわの糸くず', [nailTarget(.37,'fluff',25,21,109,.83),nailTarget(.53,'fluff',33,25,83,.95),nailTarget(.68,'fluff',20,16,65,.91)]],
-  ['隅の皮片と糸くず', [nailTarget(.24,'sheet',22,15,121,1.05),nailTarget(.33,'fluff',20,15,110,.91),nailTarget(.69,'straight',28,7,67,.96)]],
-  ['扇状に開いた繊維', [nailTarget(.325,'spread',31,12,143,1),nailTarget(.43,'spread',29,14,107,1.04),nailTarget(.56,'spread',32,12,75,1.06),nailTarget(.665,'spread',31,14,43,1.01)]],
-  ['塊の下の汚れ', [nailTarget(.51,'fluff',37,24,83,1.12),nailTarget(.506,'grime',24,17,94,1.16,{coveredBy:0}),nailTarget(.32,'straight',27,7,111,1),nailTarget(.69,'crumb',13,9,65,1.02)]],
-  ['爪の横のささくれ', [nailTarget(.221,'hangnail',26,12,126,1.06),nailTarget(.29,'fluff',24,15,108,.97),nailTarget(.43,'straight',26,6,103,1.02),nailTarget(.57,'fluff',26,17,74,1.04),nailTarget(.70,'straight',27,8,64,1.08)]],
-  ['長い繊維の下の粒', [nailTarget(.48,'spread',53,8,14,1.18),nailTarget(.48,'crumb',12,9,92,.91,{coveredBy:0}),nailTarget(.55,'crumb',10,8,77,.93,{coveredBy:0}),nailTarget(.31,'fluff',22,14,112,.96),nailTarget(.67,'straight',30,7,64,1.04)]],
-  ['爪先いっぱいのほこり', [nailTarget(.235,'hangnail',23,13,125,1.13),nailTarget(.305,'grime',25,18,108,1.15),nailTarget(.415,'spread',35,12,32,1.17),nailTarget(.53,'fluff',27,21,83,1.09),nailTarget(.63,'crumb',17,10,69,1.06),nailTarget(.73,'straight',36,7,55,1.14)]]
+  ['一本の黒い繊維', [nailTarget(.508,'straight',36,6,3.12,.78)]],
+  ['爪先の短い糸くず', [nailTarget(.342,'straight',22,6,-2.08,.83),nailTarget(.642,'straight',18,5,6.76,.88)]],
+  ['横に寝た平たい繊維', [nailTarget(.375,'spread',39,7,38.48,1.02),nailTarget(.758,'straight',23,6,-6.24,.88)]],
+  ['ふわふわの糸くず', [nailTarget(.292,'fluff',25,21,-9.88,.83),nailTarget(.558,'fluff',33,25,3.64,.95),nailTarget(.808,'fluff',20,16,13,.91)]],
+  ['隅の皮片と糸くず', [nailTarget(.075,'sheet',22,15,-16.12,1.05),nailTarget(.225,'fluff',20,15,-10.4,.91),nailTarget(.825,'straight',28,7,11.96,.96)]],
+  ['扇状に開いた繊維', [nailTarget(.217,'spread',31,12,-27.56,1),nailTarget(.392,'spread',29,14,-8.84,1.04),nailTarget(.608,'spread',32,12,7.8,1.06),nailTarget(.783,'spread',31,14,24.44,1.01)]],
+  ['塊の下の汚れ', [nailTarget(.525,'fluff',37,24,3.64,1.12),nailTarget(.518,'grime',24,17,-2.08,1.16,{coveredBy:0}),nailTarget(.208,'straight',27,7,-10.92,1),nailTarget(.825,'crumb',13,9,13,1.02)]],
+  ['爪の横のささくれ', [nailTarget(.043,'hangnail',26,12,-18.72,1.06),nailTarget(.158,'fluff',24,15,-9.36,.97),nailTarget(.392,'straight',26,6,-6.76,1.02),nailTarget(.625,'fluff',26,17,8.32,1.04),nailTarget(.842,'straight',27,8,13.52,1.08)]],
+  ['長い繊維の下の粒', [nailTarget(.475,'spread',53,8,39.52,1.18),nailTarget(.475,'crumb',12,9,-1.04,.91,{coveredBy:0}),nailTarget(.592,'crumb',10,8,6.76,.93,{coveredBy:0}),nailTarget(.192,'fluff',22,14,-11.44,.96),nailTarget(.792,'straight',30,7,13.52,1.04)]],
+  ['爪先いっぱいのほこり', [nailTarget(.067,'hangnail',23,13,-18.2,1.13),nailTarget(.183,'grime',25,18,-9.36,1.15),nailTarget(.367,'spread',35,12,30.16,1.17),nailTarget(.558,'fluff',27,21,3.64,1.09),nailTarget(.725,'crumb',17,10,10.92,1.06),nailTarget(.892,'straight',36,7,18.2,1.14)]]
 ];
 // The exposed coverage rises from a single filament to an uninterrupted
 // packed rim. Per-piece regions clear separately and keep their original IDs.
 const rimCoverage = [0,.12,.20,.29,.39,.51,.65,.78,.89,1];
 const nail = nailLevels.map(([name, targets], i) =>
-  stage('nail',i+1,name,'nail-base',.60,targets,{rimCoverage:rimCoverage[i]}));
+  stage('nail',i+1,name,'nail-base',.32,targets,{rimCoverage:rimCoverage[i]}));
 
 const hairMaterial = {
   dark:          {shape:'straight',color:'#38291f',w:3.7,h:29,resistance:.83},

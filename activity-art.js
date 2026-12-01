@@ -1,4 +1,4 @@
-import {createEarField,drawEarCoat,prepareEarCoat} from './ear-camera.js';
+import {createEarField,drawLargeEarPiece,prepareEarCoat,prepareEarPlug} from './ear-camera.js';
 import {createPimpleArt,drawExtrudedCore} from './pimple-art.js';
 import { createNailField, drawNailDrawerPiece, legacyNailStage } from './activity-nail.js';
 import {createHairField, drawHairSpecimen, hairHitDistance, hairPhotoLayout, hairPoint, hairRootRatio} from './activity-hair.js';
@@ -178,8 +178,13 @@ function drawLegacyPiece(ctx, piece, width, height) {
 // A single atlas per material family keeps the same photograph on the skin,
 // in the jaws and in the drawer. Old unnumbered sessions retain their artwork.
 const materialPhotos=new Map();
-export async function prepareActivityPieces(kind) {
-  if(kind==='ear')await Promise.all(['dry','wet'].map(type=>prepareEarCoat(type,t=>photo('ear','coat-'+t))));
+export async function prepareActivityPieces(kind,collection) {
+  if(kind==='ear'){
+    await Promise.all(['dry','wet'].map(type=>prepareEarPlug(type,t=>photo('ear','plug-'+t))));
+    const oldTypes=new Set((collection||[]).filter(p=>p.kind==='ear'&&!p.canalSpecimen)
+      .map(p=>ACTIVITY_STAGES.ear[p.level-1]?.targets[p.index]).filter(m=>m?.legacyCoatBand!=null).map(m=>m.material));
+    await Promise.all([...oldTypes].map(type=>prepareEarCoat(type,t=>photo('ear','coat-'+t))));
+  }
   if(kind==='ear'||kind==='nail'||kind==='hair')materialPhotos.set(kind,await photo(kind,'materials'));
 }
 const nailCells={straight:0,spread:1,fluff:2,grime:3,crumb:3,hangnail:4,sheet:5};
@@ -209,7 +214,8 @@ export function drawActivityPiece(ctx,piece,width,height) {
   if(kind==='nail'&&piece.nailProfile&&materialPhotos.has('nail')) {
     return drawNailDrawerPiece(ctx,piece,mark || legacyNailStage.targets[0],materialPhotos.get('nail'),width,height);
   }
-  if(kind==='ear'&&mark?.coatBand!=null)return drawEarCoat(ctx,mark,width,height,variant);
+  if(kind==='ear'&&mark?.legacyCoatBand!=null&&(mark.plug||!piece.canalSpecimen))
+    return drawLargeEarPiece(ctx,mark,width,height,variant,!piece.canalSpecimen);
   if(!mark||kind==='pimple')return drawLegacyPiece(ctx,piece,width,height);
   if(kind==='hair') {
     const atlas=materialPhotos.get('hair');

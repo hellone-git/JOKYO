@@ -3,8 +3,7 @@ import {waxPose,waxHitDistance,waxLift,drawWaxContact} from './activity-ear.js';
 const clamp=(n,a=0,b=1)=>Math.max(a,Math.min(b,n));
 function smooth(a,b,x) { const t=clamp((x-a)/(b-a));return t*t*(3-2*t); }
 
-// Source rectangles on the registered exterior plate. Neighbouring sections
-// share the exact same irregular cut; together they reproduce the whole coat.
+// Only v29 drawer pieces use these rectangles. New games have a clean outer ear.
 export const coatBands=[
   [.065,.092,.707,.390], [.065,.325,.758,.665], [.117,.599,.764,.904]
 ];
@@ -23,16 +22,27 @@ export async function prepareEarCoat(type,load) {
       for(let k=0;k<=100;k++){const x=l+(r-l)*k/100,y=i?seam(i-1,x):t;k?pen.lineTo(x,y):pen.moveTo(x,y);}
       for(let k=100;k>=0;k--){const x=l+(r-l)*k/100;pen.lineTo(x,i<2?seam(i,x):b);}
       pen.closePath();pen.clip();pen.drawImage(image,0,0,1,1);
-      const data=pen.getImageData(0,0,tile.width,tile.height).data;
-      return {tile,data};
+      return tile;
     });
     coats.set(type,tiles);
   }).catch(error=>{loads.delete(type);throw error;}));
   await loads.get(type);
 }
-export function drawEarCoat(ctx,mark,w,h,variant) {
-  const piece=coats.get(mark.material)?.[mark.coatBand];
-  if(!piece)return;
+const plugs=new Map();
+export async function prepareEarPlug(type,load){
+  if(plugs.has(type))return;
+  const image=await load(type);
+  if(plugs.has(type))return;
+  const tile=document.createElement('canvas');
+  tile.width=image.naturalWidth;tile.height=image.naturalHeight;
+  const ctx=tile.getContext('2d',{willReadFrequently:true});
+  ctx.drawImage(image,0,0);
+  plugs.set(type,{tile,data:ctx.getImageData(0,0,tile.width,tile.height).data});
+}
+
+export function drawLargeEarPiece(ctx,mark,w,h,variant,legacy){
+  const image=legacy?coats.get(mark.material)?.[mark.legacyCoatBand]:plugs.get(mark.material)?.tile;
+  if(!image)return;
   ctx.save();ctx.scale(w,h);
   if(variant){
     const chip=variant==='chip';
@@ -41,10 +51,10 @@ export function drawEarCoat(ctx,mark,w,h,variant) {
     for(let k=1;k<=25;k++)ctx.lineTo(.08+.032*Math.sin(k*.77)+.016*Math.sin(k*1.85),-.51+k*.041);
     ctx.lineTo(chip?.52:-.52,.52);ctx.lineTo(chip?.52:-.52,-.52);ctx.closePath();ctx.clip();
   }
-  ctx.drawImage(piece.tile,-.5,-.5,1,1);ctx.restore();
+  ctx.drawImage(image,-.5,-.5,1,1);ctx.restore();
 }
-function coatHit(mark,pose,tip,chipped,sizing) {
-  const tile=coats.get(mark.material)?.[mark.coatBand];
+function plugHit(mark,pose,tip,chipped,sizing) {
+  const tile=plugs.get(mark.material);
   if(!tile)return Infinity;
   const dx=tip.x-pose.x,dy=tip.y-pose.y,c=Math.cos(pose.angle),s=Math.sin(pose.angle);
   const localX=(dx*c+dy*s)/pose.width-(chipped?.13:0),localY=(dy*c-dx*s)/pose.height;
@@ -103,14 +113,19 @@ function paintPlate(ctx,img,v,w,h) {
 }
 export function earDepthOpacity(mark,d) {
   const entry=smooth(.28,.47,d),canal=smooth(.59,.78,d);
-  const layer=mark.plane==='outer'?1-entry:mark.plane==='entry'?entry*(1-canal):canal;
-  const radius=mark.plane==='outer'?.29:mark.plane==='entry'?.24:.28;
+  // The real membrane is on the canal plate. Its obstruction enters with
+  // that same plate, so there is no glimpse of a clear drum behind the plug.
+  if(mark.plug)return canal;
+  const layer=mark.plane==='entry'?entry*(1-canal):canal;
+  const radius=mark.plane==='entry'?.24:.28;
   return layer*(1-smooth(radius*.49,radius,Math.abs(d-mark.depth)));
 }
 
 export function createEarField(canvas,stage,photos,paintPiece,paintTool) {
   const ctx=canvas.getContext('2d');
   const marks=stage.targets;
+  // Side-wall debris sits nearer the camera than the plug against the far rim.
+  const drawOrder=marks.map((_,i)=>i).sort((a,b)=>Number(!!marks[b].plug)-Number(!!marks[a].plug));
   let d=0,w=0,h=0,dpr=0,sizing=1,views={},targets=[],geom=[];
   function project(force=false){
     const width=Math.max(1,canvas.clientWidth),height=Math.max(1,canvas.clientHeight),ratio=clamp(window.devicePixelRatio||1,1,2);
@@ -124,7 +139,7 @@ export function createEarField(canvas,stage,photos,paintPiece,paintTool) {
       const view=views[m.plane],ref=earView(m.plane,m.depth,w,h,photos[m.plane]);
       const mag=view.w/ref.w;
       let width=m.w*sizing*mag,height=m.h*sizing*mag;
-      if(m.coatBand!=null){const b=coatBands[m.coatBand];width=(b[2]-b[0])*view.w;height=(b[3]-b[1])*view.h;}
+      if(m.plug){width=m.spanX*view.w;height=m.spanY*view.h;}
       return {...m,w:width/sizing,h:height/sizing};
     });
     targets=marks.map((m,i)=>{
@@ -143,30 +158,40 @@ export function createEarField(canvas,stage,photos,paintPiece,paintTool) {
   }
   function grip(i,p=0,chipped=false){
     project();const m=geom[i],t=targets[i];if(!m)return null;
-    const lip=m.coatBand!=null?m.w*.19:0;
-    const lift=(m.coatBand!=null?0:m.h*.25)+waxLift(m)*p;
+    const lip=m.plug?m.w*.19:0;
+    const lift=(m.plug?0:m.h*.25)+waxLift(m)*p;
     const off=lip-(chipped?m.w*.13:0);
     return {x:t.x+(m.dirX*lift+Math.cos(m.angle)*off)*sizing/w,
       y:t.y+(m.dirY*lift+Math.sin(m.angle)*off)*sizing/h};
   }
   function poseFor(i,p,chipped,held,tool){
     const at=grip(i,p,chipped);
-    return waxPose(geom[i],sizing,tool?tool.x:at.x*w,tool?tool.y:at.y*h,p,held);
+    const m=geom[i], approach=m.plug?1+.09*p:1;
+    return waxPose(m,sizing*approach,tool?tool.x:at.x*w,tool?tool.y:at.y*h,p,held);
   }
   function hitDistance(i,tip,p=0,chipped=false){
     if(visibility(i)<.50)return Infinity;
     const pose=poseFor(i,p,chipped),m=geom[i];
-    return m.coatBand!=null?coatHit(m,pose,tip,chipped,sizing):waxHitDistance(pose,tip,chipped,sizing);
+    return m.plug?plugHit(m,pose,tip,chipped,sizing):waxHitDistance(pose,tip,chipped,sizing);
   }
   function stamp(i,pose,variant){
     ctx.save();ctx.translate(pose.x,pose.y);ctx.rotate(pose.angle);
-    paintPiece(ctx,{kind:'ear',index:i,level:stage.id,variant},pose.width,pose.height);ctx.restore();
+    paintPiece(ctx,{kind:'ear',index:i,level:stage.id,variant,canalSpecimen:true},pose.width,pose.height);ctx.restore();
   }
   function attached(i,p,chipped,held,tool){
     const pose=poseFor(i,p,chipped,held,tool),m=geom[i];
-    // A full photographic coating already includes the surface shadow. Add
-    // only the lifting shadow once it starts to separate from the outer ear.
-    if(m.coatBand==null||p>0)drawWaxContact(ctx,m,poseFor(i,0,chipped),pose,p,sizing,chipped);
+    if(m.plug){
+      // The inward-curving wall surrounds the far face of the plug. A soft
+      // contact shadow follows that fixed rim until the body comes free.
+      const base=poseFor(i,0,chipped);
+      ctx.save();ctx.translate(base.x,base.y+base.height*.025);ctx.rotate(base.angle);
+      ctx.scale(base.width*.63,base.height*.61);
+      const rim=ctx.createRadialGradient(0,0,.52,0,0,1);
+      rim.addColorStop(0,'rgba(38,19,11,.57)');
+      rim.addColorStop(.73,'rgba(48,24,14,.42)');rim.addColorStop(1,'rgba(53,27,14,0)');
+      ctx.globalAlpha*=1-p;ctx.fillStyle=rim;ctx.fillRect(-1,-1,2,2);ctx.restore();
+    }
+    drawWaxContact(ctx,m,poseFor(i,0,chipped),pose,p,sizing,chipped);
     stamp(i,pose,chipped?'remainder':undefined);
   }
   function draw(frame={}){
@@ -175,7 +200,7 @@ export function createEarField(canvas,stage,photos,paintPiece,paintTool) {
     if(entry<1)paintPlate(ctx,photos.outer,views.outer,w,h);
     if(entry>0&&canal<1){ctx.save();ctx.globalAlpha=entry;paintPlate(ctx,photos.entry,views.entry,w,h);ctx.restore();}
     if(canal>0){ctx.save();ctx.globalAlpha=canal;paintPlate(ctx,photos.canal,views.canal,w,h);ctx.restore();}
-    for(let i=0;i<marks.length;i++){
+    for(const i of drawOrder){
       const alpha=visibility(i);if(alpha<.005)continue;
       const a=frame.active?.index===i?frame.active:null, chip=!!frame.chipped?.[i],p=frame.progress?.[i]||0;
       ctx.save();ctx.globalAlpha=alpha;

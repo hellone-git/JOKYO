@@ -1,4 +1,5 @@
 import { legacyNailStage, nailDrawerBounds } from './activity-nail.js';
+import { coatBands } from './ear-camera.js';
 import { STAGES } from './stages.js';
 import { detailedCrust, crustDepthPx, drawCrustStack, prepareCrustRelief } from './crust-relief.js';
 import { drawActivityPiece, prepareActivityPieces } from './activity-art.js';
@@ -19,6 +20,10 @@ function specimenBounds(piece) {
   if (piece.kind === 'nail' && piece.nailProfile)
     return nailDrawerBounds(original || legacyNailStage.targets[0],piece.nailProfile);
   if (!original || piece.kind === 'pimple') return standard;
+  if (piece.kind==='ear' && !piece.canalSpecimen && original.legacyCoatBand!=null) {
+    const [l,t,r,b]=coatBands[original.legacyCoatBand];
+    return [(r-l)*380,(b-t)*570];
+  }
   if (piece.kind === 'hair') {
     // Include the lateral excursion of a curl or bend when sizing the stamp.
     return [Math.max(7, original.w * (original.shape === 'curly' ? 3.1 : 2)), original.h];
@@ -486,7 +491,7 @@ export function mountDrawer(container, { pieces = [], leftHanded=false, onUpdate
     for (const kind of materials) {
       // A restored collection can open before its corresponding stage has run.
       // The synchronous material drawing also works while its texture loads.
-      prepareActivityPieces(kind).then(defer).catch(() => {});
+      prepareActivityPieces(kind,collection).then(defer).catch(() => {});
     }
   }
   listen(canvas, 'pointerdown', down);

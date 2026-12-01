@@ -59,16 +59,14 @@ export function hairPoint(mark,index,root,scale,t) {
 }
 
 export function hairHitDistance(mark,index,root,scale,tool) {
-  const halfJaw=(tool.flatHalfWidth ?? 4.1*(tool.scale||scale));
   const tips=tool.jawTips;
   const center=tips?.length===2 ? {x:(tips[0].x+tips[1].x)/2,y:(tips[0].y+tips[1].y)/2} : tool;
   const thick=materials[mark.material].width*mark.h*scale/sourceLength;
   let best=Infinity;
   for(let i=0;i<=40;i++){
     const t=i/40, p=hairPoint(mark,index,root,scale,t);
-    const dx=Math.max(0,Math.abs(center.x-p.x)-halfJaw);
-    const radius=Math.max(.8,thick*.65*(1-.69*t))+.83*scale;
-    best=Math.min(best,Math.hypot(dx,center.y-p.y)/radius);
+    const radius=Math.max(.8,thick*.65*(1-.69*t))+3.25*scale;
+    best=Math.min(best,Math.hypot(center.x-p.x,center.y-p.y)/radius);
   }
   return best;
 }
