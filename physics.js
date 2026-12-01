@@ -17,6 +17,45 @@ const projectedY = node => node.y - node.z*HEIGHT_PROJECTION;
 const savedCoordinate = value => Number(value.toFixed(6)) || 0;
 const cross = (x1,y1,x2,y2) => x1*y2-y1*x2;
 
+const cellNeighbors=[[1,0],[-1,0],[0,1],[0,-1]];
+
+// Count the separate arms of the silhouette leaving a small neighborhood.
+// A parallel strand only counts if it connects to the center inside the box.
+function armJunction(mask,width,height,cx,cy,r){
+  const size=2*r+1,center=r*size+r,seen=new Uint8Array(size*size);
+  const cells=[center];seen[center]=1;
+  for(let i=0;i<cells.length;i++){
+    const x=cells[i]%size,y=Math.floor(cells[i]/size);
+    for(const [dx,dy] of cellNeighbors){
+      const nx=x+dx,ny=y+dy,px=cx+nx-r,py=cy+ny-r;
+      if(nx<0||ny<0||nx>=size||ny>=size||px<0||py<0||px>=width||py>=height)continue;
+      const id=ny*size+nx;
+      if(!seen[id] && mask[py*width+px]){seen[id]=1;cells.push(id);}
+    }
+  }
+  const rim=[];
+  for(let i=0;i<size-1;i++)rim.push(i);
+  for(let i=0;i<size-1;i++)rim.push(i*size+size-1);
+  for(let i=0;i<size-1;i++)rim.push(size*size-1-i);
+  for(let i=size-1;i>0;i--)rim.push(i*size);
+  const gap=rim.findIndex(id=>!seen[id]);if(gap<0)return false;
+  const arms=[];let x=0,y=0,count=0;
+  for(let i=1;i<=rim.length;i++){
+    const id=rim[(gap+i)%rim.length];
+    if(seen[id]){x+=id%size-r;y+=Math.floor(id/size)-r;count++;}
+    else if(count){arms.push([x,y]);x=y=count=0;}
+  }
+  if(arms.length!==2)return arms.length>=3;
+  const [a,b]=arms;
+  return a[0]*b[0]+a[1]*b[1]>.55*Math.hypot(...a)*Math.hypot(...b);
+}
+
+function faceNormal(nodes,face){
+  const [a,b,c]=face.i.map(id=>nodes[id]);
+  const x=b.x-a.x,y=b.y-a.y,z=b.z-a.z,u=c.x-a.x,v=c.y-a.y,w=c.z-a.z;
+  return [y*w-z*v,z*u-x*w,x*v-y*u];
+}
+
 export class PeelSheet {
   constructor({mask, width, height, stiffness=1, toughness=1, seed=1, thicknessAt, gauges, forks}) {
     if (!Number.isInteger(width) || !Number.isInteger(height) || width<1 || height<1 ||
@@ -28,6 +67,7 @@ export class PeelSheet {
     this.seed=seed|0;
     const byteMask=mask.some(a=>a>1);
     this.mask=Uint8Array.from(mask, value=>value>(byteMask?64:.25)?1:0);
+    this.junctions=new Map();
     this.nodes=[]; this.triangles=[]; this.edges=[];
     this.fractured=false;
     this.starters=[];
@@ -633,17 +673,37 @@ export class PeelSheet {
 
   _overloaded(h,dx,dy,grip,step) {
     // Handle speed changes and pointer sampling in units of traveled material.
-    // A smooth arc changes the following direction with it. Only a sharp turn
-    // against an established, tensioned peel can arm a transverse failure.
+    // A smooth arc changes the following direction with it. Intact flat
+    // material takes a sustained reversal; a loaded junction can yield sooner.
     if(this.fractured || h.faces.length<8)return false;
     const oldX=h.headingX??dx,oldY=h.headingY??dy;
     const follow=1-Math.exp(-step/.055);
     const x=oldX+(dx-oldX)*follow,y=oldY+(dy-oldY)*follow;
     h.headingX=x;h.headingY=y;
-    if(grip<.995 || !h.attachedCount){h.crossLoad=null;return false;}
+    if(grip<.995 || !h.attachedCount){h.crossLoad=null;h.weakX=h.weakY=0;return false;}
+    const reversal=oldX*dx+oldY*dy<-.72 && Math.hypot(oldX,oldY)>.70;
+    if(h.weakFace===undefined){
+      h.weakFace=this._weakSection(h);
+    }
+    if(h.weakFace>=0 && h.attachedCount>1 && h.attachedCount<h.faces.length){
+      const face=this.triangles[h.weakFace];
+      const loaded=face.bond<=0 && face.i.some(id=>{
+        const n=this.nodes[id];return Math.hypot(n.x-n.u,n.y-n.v,n.z)>.015;
+      });
+      if(loaded){
+        if(h.weakSample!==h.sample){h.weakSample=h.sample;h.weakStep=0;}
+        const work=Math.min(step,.045-h.weakStep);
+        h.weakStep+=work;
+        // Back-and-forth jitter unloads the section instead of ratcheting a tear.
+        h.weakX=(h.weakX??0)+dx*work;h.weakY=(h.weakY??0)+dy*work;
+        if(Math.hypot(h.weakX,h.weakY)>.13+.035*this.toughness){
+          h.tearAt=h.weakFace;return true;
+        }
+      }
+    }
     let load=h.crossLoad;
     if(load && load.x*dx+load.y*dy<.55){h.crossLoad=null;load=null;}
-    if(!load && oldX*dx+oldY*dy<-.72 && Math.hypot(oldX,oldY)>.70 && h.totalTravel-step>.105 &&
+    if(!load && reversal && h.totalTravel-step>.105 &&
         h.attachedCount<h.faces.length){
       load=h.crossLoad={x:dx,y:dy,work:0};
     }
@@ -653,7 +713,36 @@ export class PeelSheet {
     // regardless of the number of solver substeps used to draw that event.
     const work=Math.min(step*(load.x*dx+load.y*dy),.06-load.spent);
     load.spent+=work;load.work+=work;
+    // A previously flat flap may have acquired a crease during this back-pull.
+    if(!load.checkedFold && load.work>.105 && h.weakFace<0){
+      load.checkedFold=true;
+      h.weakFace=this._weakSection(h);
+    }
     return load.work>.225+.040*this.toughness+.015*(this.triangles[h.face].hardness??.5);
+  }
+
+  _weakSection(h){
+    // Search outward from this grip, along its connected material only.
+    let best=-1,bestRadius=Infinity;
+    for(const f of h.faces){
+      if(h.dist[f]>Math.max(this.width,this.height))break;
+      const t=this.triangles[f],x=Math.floor(t.u*this.width),y=Math.floor(t.v*this.height);
+      const key=y*this.width+x;
+      if(!this.junctions.has(key)){
+        this.junctions.set(key,[2,3,4,5,6].find(r=>armJunction(this.mask,this.width,this.height,x,y,r))??Infinity);
+      }
+      const radius=this.junctions.get(key);
+      if(radius<bestRadius){best=f;bestRadius=radius;}
+      if(t.bond>0 || !t.i.some(i=>this.nodes[i].z>.012))continue;
+      const a=faceNormal(this.nodes,t);
+      for(const id of t.edges){
+        const e=this.edges[id],other=this.triangles[e.f===f?e.g:e.f];
+        if(!other?.active || e.broken)continue;
+        const b=faceNormal(this.nodes,other),length=Math.hypot(...a)*Math.hypot(...b);
+        if(length>1e-12 && a[0]*b[0]+a[1]*b[1]+a[2]*b[2]<-.55*length)return f;
+      }
+    }
+    return best;
   }
 
   _continuousSeam(edges) {
@@ -679,24 +768,32 @@ export class PeelSheet {
     return count===neighbors.size;
   }
 
-  _fracture(h) {
+  _fracture(h,target) {
     // Grow two connected domains from the jaws and a real surviving skin
     // support. Geodesic distances preserve both sides of concave silhouettes.
     // Their boundary must be a single open line; holes or forked lines cannot
     // silently turn into extra flakes.
     const supported=h.faces.filter(f=>this.triangles[f].bond>0&&f!==h.face);
     supported.sort((a,b)=>h.dist[b]-h.dist[a]);
-    const minimum=Math.max(2,Math.ceil(h.faces.length*.12));
+    const minimum=Math.max(2,Math.ceil(h.faces.length*(target===undefined ? .12 : .035)));
     for(const index of [0,Math.floor(supported.length*.22),Math.floor(supported.length*.45)]){
       const anchor=supported[index];if(anchor===undefined)break;
       const other=this._component(anchor,true).dist;
-      for(const bias of [.22,.42,0,-.15]){
-        const offset=bias*h.dist[anchor];
+      const offsets=target===undefined?[.22,.42,0,-.15].map(b=>b*h.dist[anchor]):
+        [0,-2,2,-4,4].map(d=>other[target]-h.dist[target]+d);
+      for(const offset of offsets){
         const held=h.faces.filter(f=>h.dist[f]+offset<other[f]);
         if(held.length<minimum||h.faces.length-held.length<minimum)continue;
         const inside=new Set(held);
+        if(!inside.has(h.face)||inside.has(anchor))continue;
         const seam=h.edges.map(id=>this.edges[id]).filter(e=>e.g>=0&&!e.broken&&
           this.triangles[e.f].active&&this.triangles[e.g].active&&inside.has(e.f)!==inside.has(e.g));
+        if(target!==undefined){
+          const t=this.triangles[target];
+          if(!seam.some(e=>[e.f,e.g].some(id=>{
+            const p=this.triangles[id];return Math.hypot((p.u-t.u)*this.width,(p.v-t.v)*this.height)<=1.6;
+          })))continue;
+        }
         if(!this._continuousSeam(seam))continue;
         for(const e of seam){e.broken=true;e.damage=1;}
         this.fractured=true;
@@ -1157,7 +1254,8 @@ export class PeelSheet {
       let fragment;
       if(!h.attachedCount)fragment=this._collect(h.faces);
       else if(overloaded){
-        fragment=this._fracture(h);
+        fragment=this._fracture(h,h.tearAt);
+        h.tearAt=undefined;h.weakX=h.weakY=0;
         // An intricate perforated region may have no safe cut at this load.
         // Require a fresh severe turn before trying a different fracture.
         h.crossLoad=null;

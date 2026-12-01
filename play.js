@@ -460,17 +460,23 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
   let pose=null,holding=false,stroke=null,pinch=null,mouse=false;
   let completeCalled=Boolean(saved?.done),loadError=false,initialTime=0;
   let lastRender=0,demoDone=false,lastCommit=0,pendingTouch=false;
-  let lastBuzz=-Infinity,buzzing=false;
+  let nextBuzz=0,pulsesLeft=0,buzzing=false;
   function pulse(ms){
     if(demo || typeof navigator.vibrate!=='function')return;
-    try{buzzing=navigator.vibrate(ms) && ms===140;}catch{buzzing=false;}
+    try{return navigator.vibrate(ms);}catch{return false;}
   }
   function stopBuzz(){
     if(buzzing)pulse(0);
-    lastBuzz=-Infinity;
+    buzzing=false;nextBuzz=0;pulsesLeft=0;
   }
   function pullBuzz(){
-    if(performance.now()-lastBuzz>=65){pulse(140);lastBuzz=performance.now();}
+    const now=performance.now();
+    if(now<nextBuzz)return;
+    if(!pulsesLeft)pulsesLeft=3+Math.floor(Math.random()*4);
+    buzzing=pulse(18);
+    pulsesLeft--;
+    const pause=pulsesLeft?14+Math.random()*12:55+Math.random()*40;
+    nextBuzz=now+18+pause;
   }
   let viewLeft=0,viewTop=0;
   const previousTouchAction=canvas.style.touchAction;
@@ -607,7 +613,7 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
   function take(p){
     const uv=world(p),r=patchRect();
     holding=sheet.grabFlap(uv.u,uv.v,8/Math.max(r.w,r.h));
-    if(holding){pose={...p,grip:1};pulse(22);}
+    if(holding){pose={...p,grip:1};pulse(16);}
     return holding;
   }
   function pull(p){
@@ -700,7 +706,7 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
     const lifted=sheet.liftEdge(edge,r.w,r.h);
     if(!lifted)return;
     stroke=null;
-    pulse(38);
+    pulse(26);
     const pieces=[];
     if(lifted.fragment){
       const f=lifted.fragment,fragment=drawerFragment(f);
