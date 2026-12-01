@@ -458,6 +458,7 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
   let skinSurfaces=null,hanging=null,motionPendingSave=false;
   const falling=[];
   let pose=null,holding=false,stroke=null,pinch=null,mouse=false;
+  const contactGraceMs=150;
   let completeCalled=Boolean(saved?.done),loadError=false,initialTime=0;
   let lastRender=0,demoDone=false,lastCommit=0,pendingTouch=false;
   let lastBuzz=-Infinity,buzzing=false;
@@ -516,10 +517,7 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
     canvas.width=Math.round(viewW*dpr);canvas.height=Math.round(viewH*dpr);
     for(const p of points.values()){p.x+=dx;p.y+=dy;}
     if(uv)pose={...project(uv.u,uv.v),grip:1};
-    if(pinch?.weight!==undefined && pose){
-      const contact=pairPoint(pinch.weight);
-      pinch.offset={x:pose.x-contact.x,y:pose.y-contact.y};
-    }
+    if(pinch?.weight!==undefined && points.size===2)rebasePinch();
     stroke=null;
     frameSoon();
   }
@@ -664,28 +662,23 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
           // Keep the material at the finger (or midpoint) that actually caught it.
           pinch.weight=weight;
           pinch.offset={x:0,y:0};
-          pinch.releaseSpan=Math.max(100,span+56);
           break;
         }
       }
       return;
     }
-    // The two pointer positions can arrive in different display frames during a drag.
-    if(span>=pinch.releaseSpan){
-      const now=performance.now();
-      pinch.openSince??=now;
-      if(now-pinch.openSince>=120){
-        release(true);
-        pinch={widest:span};
-        return;
-      }
-      pendingTouch=true;
-      frameSoon();
-    }else{
-      delete pinch.openSince;
-    }
     const contact=pairPoint(pinch.weight);
     pull({x:contact.x+pinch.offset.x,y:contact.y+pinch.offset.y});
+  }
+  function rebasePinch(){
+    const contact=pairPoint(pinch.weight);
+    pinch.offset={x:pose.x-contact.x,y:pose.y-contact.y};
+  }
+  function finishPinch(animate){
+    clearTimeout(pinch?.timer);
+    pinch=null;
+    release(true,animate);
+    if(animate && points.size===1 && !sheet.done)startStroke(points.values().next().value);
   }
   function startStroke(p){
     const r=patchRect(),uv=world(p),edge=sheet.edgeAt(uv.u,uv.v,r.w,r.h);
@@ -718,11 +711,19 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
   }
   function pointerDown(e){
     if(loadError){load();return;}
-    if(demo || !sheet || sheet.done || points.size>=2 || (e.pointerType==='mouse' && e.button!==0))return;
+    if(pinch?.deadline!==undefined && performance.now()>=pinch.deadline)finishPinch(true);
+    const returning=pinch?.deadline!==undefined;
+    if(demo || !sheet || (sheet.done && !returning) || points.size>=2 ||
+       points.has(e.pointerId) || (returning && e.pointerType!=='touch') ||
+       (e.pointerType==='mouse' && e.button!==0))return;
     e.preventDefault();
     const p=loc(e);points.set(e.pointerId,p);
     try{canvas.setPointerCapture(e.pointerId);}catch{}
-    if(points.size===1){
+    if(returning){
+      clearTimeout(pinch.timer);
+      delete pinch.deadline;
+      rebasePinch();
+    }else if(points.size===1){
       mouse=e.pointerType==='mouse';
       if(!mouse || !take(p))startStroke(p);
     }else{
@@ -735,7 +736,7 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
   function pointerMove(e){
     if(!points.has(e.pointerId))return;
     const p=loc(e);points.set(e.pointerId,p);
-    if(pinch){pendingTouch=true;frameSoon();}
+    if(pinch){if(points.size===2){pendingTouch=true;frameSoon();}}
     else if(mouse && (holding||hanging))pull(p);
     else if(stroke){
       for(const sample of e.getCoalescedEvents?.()??[]){
@@ -749,11 +750,20 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
     const normal=e.type==='pointerup';
     if(normal && Number.isFinite(e.clientX)&&Number.isFinite(e.clientY))pointerMove(e);
     if(normal && pinch && pendingTouch)samplePair();
-    pendingTouch=false;points.delete(e.pointerId);stroke=null;pinch=null;mouse=false;
-    release(true,normal);
-    if(normal && points.size===1 && !sheet.done)startStroke(points.values().next().value);
+    const firstId=points.keys().next().value;
+    pendingTouch=false;points.delete(e.pointerId);stroke=null;mouse=false;
+    if(points.size===1 && e.pointerType==='touch' && pinch?.weight!==undefined && (holding||hanging)){
+      // On return, Map order will be [surviving finger, replacement finger].
+      if(e.pointerId===firstId)pinch.weight=1-pinch.weight;
+      stopBuzz();
+      pinch.deadline=performance.now()+contactGraceMs;
+      pinch.timer=setTimeout(()=>finishPinch(true),contactGraceMs);
+    }else{
+      finishPinch(normal);
+    }
   }
   function resetInput(){
+    clearTimeout(pinch?.timer);
     points.clear();stroke=null;pinch=null;mouse=false;pendingTouch=false;release(true,false);
   }
   function finishDemo(){
@@ -872,6 +882,7 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
   ro?.observe(canvas);resize();load();
   return ()=>{
     if(!alive)return;
+    clearTimeout(pinch?.timer);
     if(holding||hanging||motionPendingSave)release(true,false);
     stopBuzz();falling.length=0;
     alive=false;points.clear();ro?.disconnect();cancelAnimationFrame(frame);
