@@ -3,7 +3,6 @@ import {captureFallingChip,drawFallingChips} from './falling-chips.js';
 import {PeelSheet} from './physics.js';
 import {detailedCrust,prepareCrustRelief,crustDepthPx,drawCrustStack,drawHanging} from './crust-relief.js';
 import {createSkinSurfaces, drawSkinRim, drawRevealedSkin} from './healed-skin.js';
-import {CLOSED_SPACING, REST_SPACING, MAX_SPACING, TOOL_ANGLE, createToolGesture, drawTweezers, gripForSpacing} from './tweezers.js';
 
 const clamp = (v,a,b) => Math.max(a,Math.min(b,v));
 const mix = (a,b,t) => a+(b-a)*t;
@@ -451,66 +450,28 @@ export function captureDrape(sheet, fragment, drape, grip, rect, releasePull=nul
   };
 }
 
-export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onDemoEnd,onGuideClosed,onError,leftHanded=false}) {
+export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onDemoEnd,onGuideStep,onError}) {
   const ctx=canvas.getContext('2d',{alpha:false});
-  const points=new Map(), gesture=createToolGesture(leftHanded);
-  const hand=leftHanded?-1:1, rotation=hand*TOOL_ANGLE;
+  const points=new Map();
   let viewW=1,viewH=1,dpr=1,alive=true,frame=0,sheet=null,base=null,sprite=null,tones=null;
   const detailed=!saved || saved.detailed===true;
-  let skinSurfaces=null, hanging=null, motionPendingSave=false;
+  let skinSurfaces=null,hanging=null,motionPendingSave=false;
   const falling=[];
-  let pose=null,holding=false,caught=false,jawsClosed=false;
-  let pair=null, merged=null;
-  let resizeDx=0,resizeDy=0;
-  function aligned(p){
-    return {...p,x:p.x+resizeDx,y:p.y+resizeDy};
-  }
-  // Some touchscreens report two close fingertips as one moving contact.
-  const mergeRadius=38;
-  // Keep the virtual center of the jaws separate from the live finger spacing.
-  // Either finger can lead or stop halfway through the same closing stroke.
-  let lastPair=null, unmatched=null, aimDx=0, aimDy=0, reopenSpan=0;
-  function resetAim(){
-    lastPair=unmatched=null;aimDx=aimDy=reopenSpan=0;
-  }
-  function pairPose(){
-    const a=points.get(pair[0]);
-    const b=merged?{x:a.x+merged.dx,y:a.y+merged.dy}:points.get(pair[1]);
-    const span=Math.hypot(b.x-a.x,b.y-a.y),x=(a.x+b.x)/2,y=(a.y+b.y)/2;
-    if(lastPair){
-      const dx=x-lastPair.x,dy=y-lastPair.y,closingBy=lastPair.span-span;
-      // Ignore tiny spacing noise during a parallel two-finger drag.
-      const pinchThreshold=.1*Math.hypot(dx,dy)+1e-6;
-      const closing=closingBy>pinchThreshold && (!jawsClosed || reopenSpan>0);
-      const reopening=closingBy < -pinchThreshold && reopenSpan>0;
-      if(closing || reopening){
-        aimDx-=dx;aimDy-=dy;
-        if(closing && (dx || dy))reopenSpan=Math.max(reopenSpan,lastPair.span);
-      }
-      if(span>=reopenSpan && reopening)reopenSpan=0;
-      // A phone may deliver a parallel drag one contact a frame ahead of
-      // the other. Reconcile the completed pair with its pre-drag center.
-      const movedA=a.x!==lastPair.ax || a.y!==lastPair.ay;
-      const movedB=b.x!==lastPair.bx || b.y!==lastPair.by;
-      if(movedA && movedB)unmatched=null;
-      else if(movedA || movedB){
-        if(!unmatched)unmatched={start:lastPair,firstA:movedA};
-        else if(unmatched.firstA!==movedA){
-          const start=unmatched.start;
-          const relative=Math.hypot((a.x-start.ax)-(b.x-start.bx),(a.y-start.ay)-(b.y-start.by));
-          if(relative<=.1*Math.hypot(x-start.x,y-start.y)+1e-6){
-            aimDx=start.aimDx;aimDy=start.aimDy;reopenSpan=start.reopenSpan;
-          }
-          unmatched=null;
-        }
-      }
-    }
-    lastPair={x,y,span,ax:a.x,ay:a.y,bx:b.x,by:b.y,aimDx,aimDy,reopenSpan};
-    const shift=p=>({x:p.x+aimDx,y:p.y+aimDy});
-    return aligned(gesture.pose(shift(a),shift(b),{width:viewW,height:viewH}));
-  }
-  let mouse=false,mouseSpacing=CLOSED_SPACING,completeCalled=Boolean(saved?.done),loadError=false,initialTime=0,demoStarted=false;
+  let pose=null,holding=false,stroke=null,pinch=null,mouse=false;
+  let completeCalled=Boolean(saved?.done),loadError=false,initialTime=0;
   let lastRender=0,demoDone=false,lastCommit=0,pendingTouch=false;
+  let lastBuzz=-Infinity,buzzing=false;
+  function pulse(ms){
+    if(demo || !navigator.vibrate)return;
+    navigator.vibrate(ms);buzzing=ms===140;
+  }
+  function stopBuzz(){
+    if(buzzing)pulse(0);
+    lastBuzz=-Infinity;
+  }
+  function pullBuzz(){
+    if(performance.now()-lastBuzz>=65){pulse(140);lastBuzz=performance.now();}
+  }
   let viewLeft=0,viewTop=0;
   const previousTouchAction=canvas.style.touchAction;
   canvas.style.touchAction='none';
@@ -520,7 +481,7 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
     if(layout && layout.width===viewW && layout.height===viewH)return layout;
     const {width,height,box}=stage;
     const cx=(box.x+box.w/2)*width,cy=(box.y+box.h/2)*height;
-    const targetX=viewW*(leftHanded?.60:.40),targetY=viewH*.40;
+    const targetX=viewW*.5,targetY=viewH*.5;
     const scale=Math.max(targetX/cx,(viewW-targetX)/(width-cx),targetY/cy,(viewH-targetY)/(height-cy));
     const pw=width*scale,ph=height*scale,pad=Math.min(6,viewW*.01,viewH*.01);
     // If a doubled specimen is wider than the phone, fit the entire outline
@@ -543,54 +504,20 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
   function frameSoon(){
     if(alive&&!frame&&!document.hidden)frame=requestAnimationFrame(paintFrame);
   }
-  function resting(){
-    const c=project(.5,.5);
-    return {x:clamp(c.x+hand*39,18,Math.max(18,viewW-18)),
-            y:clamp(c.y+47,38,Math.max(38,viewH-175)),spacing:REST_SPACING,
-            rotation,displayScale:.62,atRest:true};
-  }
-  function visibleTool() {
-    const contact=caught&&sheet?.contact;
-    return contact?{...pose,...project(contact.u,contact.v)}:pose;
-  }
-  function parkTool(){
-    jawsClosed=false;
-    if(!pose || pose.atRest)return;
-    // Only the two jaws open. The world, the tip, and the shaft orientation
-    // remain where the user left them. A second touch can pick it up again.
-    pose={x:pose.x,y:pose.y,rotation,reach:pose.reach,
-          spacing:REST_SPACING,grip:gripForSpacing(REST_SPACING)};
-  }
   function resize() {
     const b=canvas.getBoundingClientRect();
     if(!b.width||!b.height)return;
     const pixelRatio=Math.min(2,window.devicePixelRatio||1);
     const left=b.left||0,top=b.top||0;
     if(Math.abs(b.width-viewW)<.2&&Math.abs(b.height-viewH)<.2&&dpr===pixelRatio&&left===viewLeft&&top===viewTop)return;
-    const first=viewW===1 && viewH===1;
-    const rawUV=holding?world(pose):null;
-    const oldW=viewW,oldH=viewH;
-    const shiftX=viewLeft-left,shiftY=viewTop-top;
+    const uv=pose?world(pose):null;
+    const dx=viewLeft-left,dy=viewTop-top;
     viewLeft=left;viewTop=top;viewW=b.width;viewH=b.height;dpr=pixelRatio;
     canvas.width=Math.round(viewW*dpr);canvas.height=Math.round(viewH*dpr);
-    if(first){pose=resting();frameSoon();return;}
-    // Browser chrome can resize the field during a drag. Keep the existing
-    // captured IDs and mesh grip. Changing the coordinate system does no work.
-    for(const point of points.values()){point.x+=shiftX;point.y+=shiftY;}
-    if(pair){
-      pose=pairPose();
-    }else if(pose){
-      pose.x=clamp(mouse?pose.x+shiftX:pose.x*viewW/oldW,0,viewW);
-      pose.y=clamp(mouse?pose.y+shiftY:pose.y*viewH/oldH,0,viewH);
-    }
-    if(pose?.atRest)pose=resting();
-    if(rawUV && (pair||mouse)){
-      // Rebase the input origin when browser chrome changes the canvas size.
-      // A resize alone must not move the jaws relative to the attached sheet.
-      const sameContact=project(rawUV.u,rawUV.v);
-      resizeDx+=sameContact.x-pose.x;resizeDy+=sameContact.y-pose.y;
-      pose={...pose,...sameContact};
-    }
+    for(const p of points.values()){p.x+=dx;p.y+=dy;}
+    if(uv)pose={...project(uv.u,uv.v),grip:1};
+    if(pinch && pose){pinch.mid=midpoint();pinch.anchor={...pose};}
+    stroke=null;
     frameSoon();
   }
   function drawerFragment(f) {
@@ -669,8 +596,7 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
   }
   function release(save,animate=true) {
     const had=holding, freed=hanging?.fragment;
-    if(caught)pose=visibleTool();
-    caught=false;
+    stopBuzz();
     if(had&&sheet)sheet.release();
     if(hanging&&animate)dropHeld();
     hanging=null;
@@ -678,36 +604,23 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
     if(save && (had||freed||motionPendingSave)){commit(freed?[freed]:[]);motionPendingSave=false;}
     frameSoon();
   }
-  function take(p) {
+  function take(p){
     const uv=world(p),r=patchRect();
-    // A subpixel allowance keeps the visible antialiased rim pickable without
-    // claiming a distant piece of material or changing where the jaw is drawn.
-    holding=sheet.grab(uv.u,uv.v,.35/Math.max(r.w,r.h));
+    holding=sheet.grabFlap(uv.u,uv.v,8/Math.max(r.w,r.h));
+    if(holding){pose={...p,grip:1};pulse(22);}
     return holding;
   }
-  function act(p) {
+  function pull(p){
     const previous=pose;
-    const closed=p.spacing<=CLOSED_SPACING+1e-6;
-    const justClosed=closed&&!jawsClosed;
-    jawsClosed=closed;
-    pose=p;
-    if(hanging) {
-      if(p.grip<.58)release(!demo);
-      frameSoon();return;
-    }
-    if(!sheet||sheet.done){frameSoon();return;}
-    if(!holding) {
-      if(justClosed)take(p);
-      frameSoon();return;
-    }
+    pose={...p,grip:1};
+    if(hanging || !holding){frameSoon();return;}
+    if(previous.x===p.x && previous.y===p.y)return;
     const r=patchRect(),target=world(p);
     const dx=p.x-previous.x,dy=p.y-previous.y;
     const grasp=sheet.held,pinch=sheet.contact;
     const startAngle=grasp?graspAngle(grasp.face,r):0;
-    const result=sheet.move(target.u,target.v,p.grip,{du:dx/r.w,dv:dy/r.h,width:r.w,height:r.h});
-    // Keep the raw target for the next event. The physical contact supplies a
-    // temporary drawing position only while a hard bond actively resists it.
-    caught=!!sheet.held&&result.resistance>0;
+    const result=sheet.move(target.u,target.v,1,{du:dx/r.w,dv:dy/r.h,width:r.w,height:r.h});
+    if(sheet.held && !sheet.done)pullBuzz();else stopBuzz();
     const finalDetach=!demo&&!completeCalled&&sheet.done&&result.fragments.length>0;
     const released=[];
     for(const f of result.fragments){
@@ -723,7 +636,7 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
       }
     }
     if(!sheet.held||sheet.done){
-      holding=false;caught=false;
+      holding=false;
     }
     if(!demo && (result.fragments?.length||!holding||((dx||dy)&&performance.now()-lastCommit>=100)))commit(released);
     frameSoon();
@@ -732,126 +645,106 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
     const rect=canvas.getBoundingClientRect();
     return {x:e.clientX-rect.left,y:e.clientY-rect.top};
   }
-  function touchPose(){
-    if(!pair)return;
-    act(pairPose());
+  function midpoint(){
+    const [a,b]=points.values();
+    return {x:(a.x+b.x)/2,y:(a.y+b.y)/2};
   }
-  function mousePose(p){return {...aligned(p),rotation,
-                                  spacing:mouseSpacing,grip:gripForSpacing(mouseSpacing)};}
+  function samplePair(){
+    if(!pinch || points.size!==2)return;
+    const [a,b]=points.values(),span=Math.hypot(a.x-b.x,a.y-b.y),mid=midpoint();
+    if(!pinch.tried){
+      pinch.widest=Math.max(pinch.widest,span);
+      if(span<=96 && (span<=38 || pinch.widest-span>=5)){
+        pinch.tried=true;
+        if(take(pinch.first)){pinch.anchor={...pose};pinch.mid=mid;pinch.closedSpan=span;}
+      }
+      return;
+    }
+    if(!pinch.anchor)return;
+    if(span>pinch.closedSpan+34){release(true);pinch.anchor=null;return;}
+    pull({x:pinch.anchor.x+mid.x-pinch.mid.x,y:pinch.anchor.y+mid.y-pinch.mid.y});
+  }
+  function startStroke(p){
+    const r=patchRect(),uv=world(p),edge=sheet.edgeAt(uv.u,uv.v,r.w,r.h);
+    stroke=edge?{p,edge}:null;
+  }
+  function swipe(p){
+    if(!stroke)return;
+    const {edge,p:start}=stroke,dx=p.x-start.x,dy=p.y-start.y,r=patchRect();
+    const travel=Math.hypot(dx,dy),minimum=clamp(Math.min(r.w,r.h)*.1,8,16);
+    if(travel<minimum)return;
+    stroke=null;
+    if(dx*edge.nx+dy*edge.ny<travel*.42)return;
+    if(sheet.liftEdge(edge,r.w,r.h)){pulse(22);commit();frameSoon();}
+  }
   function pointerDown(e){
     if(loadError){load();return;}
-    if(demo){if(initialTime && performance.now()-initialTime>450)finishDemo();return;}
-    if(!sheet)return;
-    const p=loc(e);
-    if(e.pointerType==='mouse'){
-      if(e.button!==0||points.size)return;
-      resizeDx=resizeDy=0;mouse=true;act(mousePose(p));
-    }else{
-      if(mouse||points.has(e.pointerId))return;
-      points.set(e.pointerId,p);
-      if(points.size===2){
-        pair=Array.from(points.keys());
-        if(!merged){gesture.reset();resetAim();resizeDx=resizeDy=0;}
-        else{
-          // Real contacts can return in a different order after a sensor merge.
-          const old=pose;
-          lastPair=unmatched=null;reopenSpan=0;merged=null;
-          const next=pairPose();
-          resizeDx+=old.x-next.x;resizeDy+=old.y-next.y;
-        }
-        merged=null;
-        touchPose();
-      }
-    }
-    try{canvas.setPointerCapture(e.pointerId);}catch{}
+    if(demo || !sheet || sheet.done || points.size>=2 || (e.pointerType==='mouse' && e.button!==0))return;
     e.preventDefault();
+    const p=loc(e);points.set(e.pointerId,p);
+    try{canvas.setPointerCapture(e.pointerId);}catch{}
+    if(points.size===1){
+      mouse=e.pointerType==='mouse';
+      if(!mouse || !take(p))startStroke(p);
+    }else{
+      stroke=null;
+      const [first,second]=points.values();
+      pinch={first:{...first},widest:Math.hypot(first.x-second.x,first.y-second.y),tried:false};
+      samplePair();
+    }
   }
   function pointerMove(e){
-    if(demo)return;
-    const p=loc(e);
-    if(e.pointerType==='mouse'){if(mouse)act(mousePose(p));return;}
-    const previous=points.get(e.pointerId);
-    if(!previous)return;
-    points.set(e.pointerId,p);
-    if(pair?.includes(e.pointerId)){pendingTouch=true;frameSoon();}
+    if(!points.has(e.pointerId))return;
+    const p=loc(e);points.set(e.pointerId,p);
+    if(pinch){pendingTouch=true;frameSoon();}
+    else if(mouse && (holding||hanging))pull(p);
+    else swipe(p);
   }
   function pointerEnd(e){
-    if(demo)return;
+    if(!points.has(e.pointerId))return;
     const normal=e.type==='pointerup';
-    if(e.pointerType==='mouse'){
-      if(!mouse)return;
-      if(normal&&Number.isFinite(e.clientX)&&Number.isFinite(e.clientY)){
-        const p=mousePose(loc(e));
-        if(pose&&(p.x!==pose.x||p.y!==pose.y))act(p);
-      }
-      mouse=false;release(true,normal);parkTool();resizeDx=resizeDy=0;frameSoon();return;
-    }
-    const previous=points.get(e.pointerId);
-    if(!previous)return;
-    const wasActive=pair?.includes(e.pointerId);
-    // up can carry the final coalesced position; cancel/lostcapture often
-    // report (0,0). Ignore their coordinates to avoid a synthetic jump.
-    if(normal&&Number.isFinite(e.clientX)&&Number.isFinite(e.clientY)){
-      const p=loc(e);
-      if(wasActive&&(p.x!==previous.x||p.y!==previous.y)){points.set(e.pointerId,p);pendingTouch=true;}
-    }
-    if(wasActive){
-      if(pendingTouch){pendingTouch=false;touchPose();}
-      const other=points.get(pair.find(id=>id!==e.pointerId));
-      const ended=points.get(e.pointerId);
-      if(!merged && e.pointerType==='touch' && points.size===2 && other &&
-          Math.hypot(ended.x-other.x,ended.y-other.y)<=mergeRadius){
-        lastPair=unmatched=null;reopenSpan=0;
-        pair=pair.filter(id=>id!==e.pointerId);
-        merged={dx:ended.x-other.x,dy:ended.y-other.y};
-      }else{
-        merged=null;pair=null;resizeDx=resizeDy=0;release(true,normal);parkTool();gesture.reset();
-      }
-    }
-    points.delete(e.pointerId);
-    // An already-down third finger never substitutes itself into a live grip.
-    frameSoon();
-  }
-  function wheel(e) {
-    if(demo||!sheet||points.size||e.ctrlKey)return;
-    e.preventDefault();
-    const amount=clamp(e.deltaY*(e.deltaMode===1?.9:e.deltaMode===2?5:.055),-10,10);
-    mouseSpacing=clamp(mouseSpacing+amount,CLOSED_SPACING,MAX_SPACING);
-    const p=mousePose(loc(e));
-    if(mouse)act(p);else{pose=p;frameSoon();}
+    if(normal && Number.isFinite(e.clientX)&&Number.isFinite(e.clientY))pointerMove(e);
+    if(pinch && pendingTouch)samplePair();
+    pendingTouch=false;points.delete(e.pointerId);stroke=null;pinch=null;mouse=false;
+    release(true,normal);
   }
   function resetInput(){
-    if(pendingTouch&&pair){pendingTouch=false;touchPose();}
-    points.clear();merged=null;pair=null;resizeDx=resizeDy=0;gesture.reset();mouse=false;release(true,false);parkTool();pendingTouch=false;
+    points.clear();stroke=null;pinch=null;mouse=false;pendingTouch=false;release(true,false);
   }
-  function finishDemo() {
+  function finishDemo(){
     if(demoDone || !alive)return;
     demoDone=true;onDemoEnd?.();
   }
+  let demoEdge=null,demoSwipes=0,demoPhase=-1,demoFingers=[];
   function demoTick(now){
     if(!initialTime)initialTime=now;
-    const t=(now-initialTime)/1000;
-    if(t>=6.5){finishDemo();return;}
-    const center=project(.49,.5),r=patchRect();
-    const restingTip={x:center.x+hand*Math.min(42,viewW*.11),y:center.y+34};
-    const approach=ease((t-.9)/1.15),pull=ease((t-2.75)/1.45);
-    const open=mix(REST_SPACING,MAX_SPACING,ease((t-.50)/.65));
-    const spacing=mix(open,CLOSED_SPACING,ease((t-1.75)/.70));
-    const p={
-      x:mix(restingTip.x,center.x,approach)+hand*pull*Math.min(91,r.w*.51),
-      y:mix(restingTip.y,center.y,approach)-pull*Math.min(66,r.h*.36),
-      spacing,rotation,grip:gripForSpacing(spacing),ghost:t>.63&&t<4.8,
-      displayScale:mix(.62,1,ease((t-.50)/.65)),atRest:t<.50
-    };
-    if(t>=2.45 && !demoStarted){demoStarted=true;onGuideClosed?.();}
-    if(t>=2.45 && t<4.35){act(p);}
-    else {if(demoStarted && (holding||hanging))release(false);pose=p;}
-    if(t>=4.8)pose={...p,spacing:REST_SPACING,ghost:false};
+    const t=(now-initialTime)/1000,r=patchRect();
+    if(t>=8.2){finishDemo();return;}
+    if(!demoEdge)demoEdge=sheet.edgeAt(0,.5,r.w,r.h,Math.max(r.w,r.h)*2);
+    if(!demoEdge)return;
+    const edge=demoEdge,point=project(edge.u,edge.v);
+    const phase=t<4?0:t<5.5?1:2;
+    if(demoPhase!==phase){demoPhase=phase;onGuideStep?.(phase);}
+    if(phase===0){
+      const f=t%1;
+      demoFingers=[{x:point.x+edge.nx*(f*24-8),y:point.y+edge.ny*(f*24-8)}];
+      if(demoSwipes<Math.floor(t)+1 && f>.7){sheet.liftEdge(edge,r.w,r.h);demoSwipes++;}
+    }else{
+      const root=sheet.triangles[edge.face],ns=root.i.map(i=>sheet.nodes[i]);
+      const visible=project(ns.reduce((a,n)=>a+n.x/3,0),ns.reduce((a,n)=>a+(n.y-.42*n.z)/3,0));
+      if(phase===1 && !holding && t>=4.7)take(visible);
+      if(phase===2 && (holding||hanging)){
+        const d=Math.min(1,(t-5.5)/1.6);
+        pull({x:point.x+edge.nx*d*r.w*.68,y:point.y+edge.ny*d*r.h*.68});
+      }
+      const a=pose||visible,gap=phase===1?Math.max(24,58-(t-4)*40):24;
+      demoFingers=[a,{x:a.x+gap,y:a.y+8}];
+    }
   }
   function paintFrame(now){
     frame=0;
     if(!alive||document.hidden||!viewW)return;
-    if(pendingTouch){pendingTouch=false;touchPose();}
+    if(pendingTouch){pendingTouch=false;samplePair();}
     const elapsed=lastRender ? clamp((now-lastRender)/1000,0,1/24) : 1/60;
     lastRender=now;
     if(demo&&sheet&&!demoDone)demoTick(now);
@@ -869,7 +762,6 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
       const patch=patchRect();
       drawSkinRim(ctx,skinSurfaces.rim,patch);
       drawRevealedSkin(ctx,skinSurfaces.exposed,sheet,patch);
-      const tool=visibleTool();
       renderSheet(ctx,sheet,tones,patch);
       if(falling.length){
         drawFallingChips(ctx,falling,now,viewH);
@@ -881,7 +773,11 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
         hanging.shown={rect:patch,pose:{...pose},now,vx,vy};
         if(drawHanging(ctx,sprite,patch,hanging,pose,now,tones))frameSoon();
       }
-      drawTweezers(ctx,tool||resting());
+      if(demo){
+        ctx.save();ctx.lineWidth=2;ctx.strokeStyle='#fff';ctx.fillStyle='rgba(255,244,226,.4)';
+        for(const p of demoFingers){ctx.beginPath();ctx.arc(p.x,p.y,11,0,2*Math.PI);ctx.fill();ctx.stroke();}
+        ctx.restore();
+      }
     }else if(loadError){
       ctx.fillStyle='#633944';ctx.textAlign='center';ctx.font='15px sans-serif';
       ctx.fillText('画像を読み込めませんでした',viewW/2,viewH/2-12);
@@ -922,7 +818,7 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
   const listeners=[
     [canvas,'pointerdown',pointerDown],[canvas,'pointermove',pointerMove],
     [canvas,'pointerup',pointerEnd],[canvas,'pointercancel',pointerEnd],
-    [canvas,'lostpointercapture',pointerEnd],[canvas,'wheel',wheel,{passive:false}],
+    [canvas,'lostpointercapture',pointerEnd],
     [window,'resize',resize],[window,'blur',resetInput],[window,'pagehide',resetInput],
     [document,'visibilitychange',visibility]
   ];
@@ -932,7 +828,7 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
   return ()=>{
     if(!alive)return;
     if(holding||hanging||motionPendingSave)release(true,false);
-    falling.length=0;
+    stopBuzz();falling.length=0;
     alive=false;points.clear();ro?.disconnect();cancelAnimationFrame(frame);
     if(tones)for(const tone of tones.slice(1))tone.close?.();
     canvas.style.touchAction=previousTouchAction;

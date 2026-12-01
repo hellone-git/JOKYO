@@ -22,7 +22,7 @@ function go(next, replace = false) {
 }
 function closeScreen(next) { go(next, true); }
 function openContent() {
-  if (store.state.tutorials.scab) return go('stages');
+  if (store.state.tutorials.scabFinger) return go('stages');
   go('guide');
 }
 function home() {
@@ -41,7 +41,7 @@ function home() {
 function settings() {
   app.innerHTML = `<section class="subshell"><header class="stage-header">
     <div class="bar"><button id="back" type="button">戻る</button></div><h1>設定</h1></header>
-    <label class="hand-setting">左利きモード<input type="checkbox" id="left-hand"></label></section>`;
+    <label class="hand-setting">引き出しの左利きモード<input type="checkbox" id="left-hand"></label></section>`;
   const choice = app.querySelector('#left-hand');
   choice.checked = store.state.leftHanded;
   choice.onchange = () => store.setLeftHanded(choice.checked);
@@ -82,14 +82,14 @@ function startFresh(stage) {
 function play(stage, demo) {
   const key = renderKey;
   // Mark the content when its first guide is actually opened.
-  if (demo) store.markTutorial('scab');
+  if (demo) store.markTutorial('scabFinger');
   const run = demo ? null : (store.state.runs[stage.id] ? store.resumeStage(stage.id) : store.startStage(stage.id, null));
   const saved = demo ? null : store.state.plays[stage.id];
   app.innerHTML = `<section class="play-shell"><header class="play-bar"><button id="back" type="button">戻る</button>
     <h1>${demo ? 'かさぶた' : String(stage.id).padStart(2,'0')+'　'+stage.name}</h1>
     ${demo ? '<button id="skip" type="button">スキップ</button>' : '<button id="reset" type="button">リセット</button>'}</header>
-    <div class="play-field"><canvas aria-label="${demo ? '二本指の操作案内' : stage.name+'のかさぶたとピンセット'}"></canvas>
-    ${demo ? '<p class="guide-hint" hidden>指の中心が約2cmまで近づくと、先端がちょうど閉じて剥がしやすくなります。先端をかさぶたに合わせてから閉じてください。空振りしたら、一度開いて閉じ直します。</p>' : ''}</div>
+    <div class="play-field"><canvas aria-label="${demo ? '指でかさぶたを剥がす操作案内' : stage.name+'のかさぶたを指で剥がす'}"></canvas>
+    ${demo ? '<p class="guide-hint" aria-live="polite">一本指で、同じ縁を肌の側から内側へ数回なぞります。</p>' : ''}</div>
     </section>`;
   app.querySelector('#back').onclick = () => closeScreen(demo ? 'home' : 'stages');
   if (demo) app.querySelector('#skip').onclick = () => closeScreen('stages');
@@ -112,8 +112,15 @@ function play(stage, demo) {
   }
   if (saved?.done) completed(false);
   cleanup = mountPlay(field.querySelector('canvas'), {
-    stage, saved, demo, leftHanded:store.state.leftHanded,
-    onGuideClosed() { field.querySelector('.guide-hint').hidden = false; },
+    stage, saved, demo,
+    onGuideStep(step) {
+      const mouse=window.matchMedia('(hover: hover) and (pointer: fine)').matches;
+      field.querySelector('.guide-hint').textContent=[
+        mouse?'同じ縁を、肌の側から内側へ数回ドラッグします。':'一本指で、同じ縁を肌の側から内側へ数回なぞります。',
+        mouse?'浮いた縁を押したままにします。':'浮いた縁に一本目の指を置き、近くでもう一本の指を寄せてつまみます。',
+        mouse?'そのまま引くと、残りが剥がれます。':'つまんだまま二本指で引きます。引いている間は振動します。'
+      ][step];
+    },
     onChange(snapshot, fragments = []) {
       if (!demo && key === renderKey) store.savePlay(stage.id, snapshot, fragments, run);
     },
@@ -135,8 +142,8 @@ function show(requested) {
   cleanup(); cleanup = () => {}; renderKey++;
   const stage = STAGES.find(s => requested === 'play-' + s.id);
   route = stage ? requested : (Object.hasOwn(pageTitles, requested) ? requested : 'home');
-  if (route === 'guide' && store.state.tutorials.scab) { go('stages', true); return; }
-  if ((stage || route === 'stages') && !store.state.tutorials.scab) { go('guide', true); return; }
+  if (route === 'guide' && store.state.tutorials.scabFinger) { go('stages', true); return; }
+  if ((stage || route === 'stages') && !store.state.tutorials.scabFinger) { go('guide', true); return; }
   document.title = route === 'home' ? 'JOKYO' : (stage ? stage.name : pageTitles[route]) + ' · JOKYO';
   window.scrollTo(0,0);
   if (stage) play(stage, false);

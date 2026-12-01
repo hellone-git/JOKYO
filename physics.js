@@ -30,6 +30,7 @@ export class PeelSheet {
     this.mask=Uint8Array.from(mask, value=>value>(byteMask?64:.25)?1:0);
     this.nodes=[]; this.triangles=[]; this.edges=[];
     this.fractured=false;
+    this.starters=[];
     this.held=null; this._mobile=[]; this._awake=false; this._quiet=0;
     this._buildMesh();
     this._material(thicknessAt,gauges);
@@ -247,7 +248,7 @@ export class PeelSheet {
       const n=this.nodes[i];
       n.toSkin=n.attached?0:Infinity;
       if(n.attached)frontier.push(n);
-      n.mobile=!n.attached && !pins.includes(i) && n.faces.some(f=>this.triangles[f].active);
+      n.mobile=!n.attached && !n.starterFold && !pins.includes(i) && n.faces.some(f=>this.triangles[f].active);
       if(n.mobile)this._mobile.push(n);
       else {
         // Retain the visible position in the quasi-static geometry. Neither
@@ -302,12 +303,116 @@ export class PeelSheet {
     if(bondCount>0) {h.inX=tx/bondCount-h.baseU; h.inY=ty/bondCount-h.baseV;}
   }
 
-  grab(u,v,tolerance=Math.min(.1,Math.max(.035,1.15/Math.min(this.width,this.height)))) {
+  // Find the actual lip under a fingertip in display pixels, including the
+  // outside edge of a remaining fragment after a tear.
+  edgeAt(u,v,w,h,radius=14){
+    let best=null,nearest=radius;
+    for(let face=0;face<this.triangles.length;face++){
+      const t=this.triangles[face];if(!t.active)continue;
+      for(let j=0;j<3;j++){
+        const e=this.edges[t.edges[j]],other=e.f===face?e.g:e.f;
+        if(other>=0 && !e.broken && this.triangles[other].active)continue;
+        const [a,b,c]=[0,1,2].map(k=>this.nodes[t.i[(j+k)%3]]);
+        const dx=(b.x-a.x)*w,dy=(projectedY(b)-projectedY(a))*h,len=Math.hypot(dx,dy);
+        if(len<.01)continue;
+        const px=(u-a.x)*w,py=(v-projectedY(a))*h,f=clamp((px*dx+py*dy)/(len*len),0,1);
+        const d=Math.hypot(px-f*dx,py-f*dy);if(d>=nearest)continue;
+        // A curling lip can flip its visible winding. The next stroke still
+        // runs from the surrounding skin towards the original material.
+        const ux=(b.u-a.u)*w,uy=(b.v-a.v)*h,side=Math.hypot(ux,uy);
+        const sign=Math.sign(ux*(c.v-a.v)*h-uy*(c.u-a.u)*w)||1;
+        nearest=d;best={face,u:a.x+f*dx/w,v:projectedY(a)+f*dy/h,nx:-sign*uy/side,ny:sign*ux/side};
+      }
+    }
+    for(const lift of this.starters){
+      const o=lift.origin;
+      if(!o || lift.count>=lift.needed || !this.triangles[lift.face].active)continue;
+      const d=Math.hypot((u-o.u)*w,(v-o.v)*h);
+      if(d<Math.min(radius,12) && d<=nearest+6)return o;
+    }
+    if(best){
+      // Average the inward direction over adjacent cells. A diagonal photo
+      // outline otherwise alternates between horizontal and vertical grid edges.
+      const local=[best.face],seen=new Set(local);
+      let sx=0,sy=0;
+      for(let k=0;k<local.length && k<16;k++){
+        const t=this.triangles[local[k]];
+        sx+=(t.u-this.triangles[best.face].u)*w;sy+=(t.v-this.triangles[best.face].v)*h;
+        for(const id of t.edges){
+          const e=this.edges[id],next=e.f===local[k]?e.g:e.f;
+          if(next>=0&&!e.broken&&!seen.has(next)&&this.triangles[next].active){seen.add(next);local.push(next);}
+        }
+      }
+      const len=Math.hypot(sx,sy);
+      if(len && sx*best.nx+sy*best.ny>0){
+        sx=sx/len+best.nx;sy=sy/len+best.ny;
+        const norm=Math.hypot(sx,sy);best.nx=sx/norm;best.ny=sy/norm;
+      }
+    }
+    return best;
+  }
+
+  liftEdge(edge,w,h){
+    if(!edge || this.held || !this.triangles[edge.face]?.active)return null;
+    const domain=this._component(edge.face,true);
+    const t=this.triangles[edge.face];
+    let lift=this.starters.find(l=>domain.dist[l.face]>=0 && domain.dist[l.face]<=12 &&
+      Math.hypot((t.u-this.triangles[l.face].u)*w,(t.v-this.triangles[l.face].v)*h)<=20);
+    if(!lift){
+      lift={face:edge.face,origin:{...edge},count:0,needed:clamp(Math.round(2.45+2*(this.stiffness-.85)+(t.hardness??.5)),2,4),faces:[]};
+      this.starters.push(lift);
+    }
+    if(lift.count>=lift.needed)return null;
+    lift.count++;
+    const {faces}=this._component(lift.face,true);
+    const bonded=faces.filter(id=>this.triangles[id].bond>0);
+    // Consecutive nested neighborhoods are released from the same edge.
+    // At least one skin bond on this island must survive for the pull.
+    const batch=Math.min(Math.max(0,bonded.length-1),Math.max(1,Math.min(18,Math.ceil(faces.length*.018))));
+    for(const id of bonded.slice(0,batch)){this.triangles[id].bond=0;lift.faces.push(id);}
+    // The curled lip holds its rest shape between nail strokes. Transfer
+    // those vertices back to the gravity solver as soon as this island is held.
+    lift.prepared=true;
+    const vertices=new Set(lift.faces.flatMap(f=>this.triangles[f].i));
+    for(const id of vertices)this.nodes[id].starterFold=false;
+    this._syncAnchors();
+    const root=this.triangles[lift.face],depth=clamp(Math.min(w,h)*.13,5,15);
+    const cell=Math.min(w/this.width,h/this.height);
+    const angle=2.18*lift.count/lift.needed;
+    const radius=Math.max(10,Math.min(w,h)*.19);
+    for(const id of vertices){
+      const n=this.nodes[id];if(n.attached)continue;
+      const weight=clamp(1-Math.hypot((n.u-root.u)*w,(n.v-root.v)*h)/radius,0,1);
+      const arm=Math.min(depth,n.toSkin*cell)*weight;
+      const inward=arm*(1-Math.cos(angle)),rise=arm*Math.sin(angle);
+      n.z=rise/h;n.x=n.u+edge.nx*inward/w;n.y=n.v+edge.ny*inward/h;
+      n.ox=n.oy=n.oz=n.vx=n.vy=n.vz=0;
+    }
+    for(const id of vertices)this.nodes[id].starterFold=true;
+    this._updateMobile();
+    return lift;
+  }
+
+  grabFlap(u,v,tolerance){
+    const ready=new Set(),early=new Set();
+    for(const lift of this.starters){
+      const set=lift.count>=lift.needed?ready:early;
+      for(const f of [lift.face,...lift.faces])set.add(f);
+    }
+    // Previously peeled material, including old saves, can be picked up again.
+    if(!this.grab(u,v,tolerance,(t,f)=>ready.has(f)||(t.bond<=0&&!early.has(f))))return false;
+    for(const id of this.held.nodes)this.nodes[id].starterFold=false;
+    for(const lift of this.starters)if(this.held.dist[lift.face]>=0)lift.prepared=false;
+    this._updateMobile();
+    return true;
+  }
+
+  grab(u,v,tolerance=Math.min(.1,Math.max(.035,1.15/Math.min(this.width,this.height))),eligible=null) {
     if(!Number.isFinite(u) || !Number.isFinite(v) || this.done)return false;
     if(this.held)this.release();
     let face=-1, weights=null, nearest=Infinity, top=-Infinity;
     for(let f=0;f<this.triangles.length;f++){
-      const t=this.triangles[f]; if(!t.active)continue;
+      const t=this.triangles[f]; if(!t.active || (eligible&&!eligible(t,f)))continue;
       const [a,b,c]=t.i.map(i=>this.nodes[i]);
       const by=projectedY(b)-projectedY(a), cy=projectedY(c)-projectedY(a);
       const bx=b.x-a.x, cx=c.x-a.x, px=u-a.x, py=v-projectedY(a);
@@ -1041,7 +1146,7 @@ export class PeelSheet {
   }
 
   serialize() {
-    return {v:1,fractured:this.fractured,width:this.width,height:this.height,mask:Array.from(this.mask),
+    return {v:1,starters:this.starters.map(l=>({...l,faces:[...l.faces]})),fractured:this.fractured,width:this.width,height:this.height,mask:Array.from(this.mask),
       ...(this.gauges?{gauges:Array.from(this.gauges)}:{}),
       ...(this.nodes.length>this.gridNodes?{forks:this.nodes.slice(this.gridNodes).map(n=>[n.root,[...n.faces]])}:{}),
       stiffness:this.stiffness,toughness:this.toughness,seed:this.seed, heldWhenSaved:!!this.held,
@@ -1059,6 +1164,7 @@ export class PeelSheet {
     if(!saved || saved.v!==1)throw new Error('Unsupported saved sheet');
     const sheet=new PeelSheet({...saved,thicknessAt});
     if(saved.bonds.length!==sheet.triangles.length)throw new Error('Corrupt stage geometry');
+    sheet.starters=(saved.starters||[]).map(l=>({...l,faces:[...l.faces]}));
     sheet.remaining=0;
     saved.bonds.forEach((b,i)=>{
       const t=sheet.triangles[i]; t.active=b>=0;t.bond=b>=0?b:0;if(t.active)sheet.remaining++;
@@ -1079,6 +1185,9 @@ export class PeelSheet {
         const root=sheet.nodes[n.root];n.x=root.x;n.y=root.y;n.z=root.z;
       }
       sheet._splitFans(sheet.nodes);
+    }
+    for(const lift of sheet.starters)if(lift.prepared){
+      for(const f of lift.faces)for(const id of sheet.triangles[f].i)sheet.nodes[id].starterFold=true;
     }
     sheet._syncAnchors();
     for(const [i,ox,oy,oz,vx,vy,vz] of saved.motion||[]){

@@ -1,5 +1,4 @@
 import { STAGES } from './stages.js';
-import { CLOSED_SPACING, FINGER_OFFSET, TOOL_ANGLE, createToolGesture, drawTweezers } from './tweezers.js';
 import { detailedCrust, crustDepthPx, drawCrustStack, prepareCrustRelief } from './crust-relief.js';
 
 const stageById = new Map(STAGES.map(stage => [stage.id, stage]));
@@ -70,7 +69,7 @@ export function mountDrawer(container, { pieces = [], leftHanded=false, onUpdate
   root.innerHTML = `
     <header class="jk-d-head"><button class="jk-d-back" type="button" aria-label="戻る"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 4-8 8 8 8"/></svg></button><h1>引き出し</h1><span class="jk-d-count" aria-live="polite"></span></header>
     <div class="jk-d-tools"><div class="jk-d-zoom"><button data-do="minus" type="button" aria-label="縮小">−</button><output class="jk-d-scale">1×</output><button data-do="plus" type="button" aria-label="拡大">＋</button></div><button data-do="shuffle" type="button">${shuffleIcon}ごちゃまぜ</button></div>
-    <div class="jk-d-frame"><div class="jk-d-tray"><canvas tabindex="0" aria-label="引き出しの中。一本指で移動、二本指のピンセットで破片をつまんで移動"></canvas><div class="jk-d-bin" aria-hidden="true">${binIcon}<span>ゴミ箱</span></div></div></div>
+    <div class="jk-d-frame"><div class="jk-d-tray"><canvas tabindex="0" aria-label="引き出しの中。一本指で移動、破片に指を置き、二本目の指を寄せてつまんで移動"></canvas><div class="jk-d-bin" aria-hidden="true">${binIcon}<span>ゴミ箱</span></div></div></div>
     <footer class="jk-d-footer"><button data-do="clear" type="button">${binIcon}全てゴミ箱に捨てる</button></footer>
     <dialog class="jk-d-dialog" aria-label="全てゴミ箱に捨てますか？"><h2>全てゴミ箱に捨てますか？</h2><p>画面の外にある破片も含め、<br>引き出しが空になります。</p><div><button type="button" data-do="cancel" autofocus>キャンセル</button><button type="button" data-do="confirm">捨てる</button></div></dialog>`;
   container.replaceChildren(root);
@@ -81,8 +80,6 @@ export function mountDrawer(container, { pieces = [], leftHanded=false, onUpdate
   const listen = (node, type, fn, options = {}) => node.addEventListener(type, fn, { ...options, signal: abort.signal });
   const shapeById = new Map(), images = new Map(), chipCache = new Map();
   const pointers = new Map();
-  const toolGesture = createToolGesture(leftHanded);
-  const rotation=leftHanded?-TOOL_ANGLE:TOOL_ANGLE;
   const pattern = grainPattern(ctx);
   let cachedSourcePixels = 0;
   let collection = pieces.map(p => ({ ...p })), layers = [];
@@ -114,8 +111,8 @@ export function mountDrawer(container, { pieces = [], leftHanded=false, onUpdate
   }
   function clampCamera() {
     const vw = width / zoom, vh = height / zoom;
-    // Leave room to put both fingertips down-right of any saved piece.
-    const padding = touchPointers?.matches ? (FINGER_OFFSET*Math.SQRT1_2 + CLOSED_SPACING/2 + 8) / zoom : 0;
+    // Keep space beside a stored piece for the second fingertip.
+    const padding = touchPointers?.matches ? 32 / zoom : 0;
     const left = limits.left - (leftHanded ? padding : 0);
     const right = limits.right + (leftHanded ? 0 : padding), bottom = limits.bottom + padding;
     const xSpace = Math.max(0, vw - (right - left)) * .5;
@@ -230,18 +227,7 @@ export function mountDrawer(container, { pieces = [], leftHanded=false, onUpdate
     const dt = Math.min(0.035, Math.max(0, (now - lastTime) / 1000));
     const edge = Math.min(36, width / 7, height / 7);
     const speed = (v, max) => v < edge ? -clamp((edge - v) / edge,0,1) : v > max - edge ? clamp((v - (max-edge)) / edge,0,1) : 0;
-    // The fixed diagonal cannot reach the lower/right bezel. Scroll on that
-    // side as the outer fingertip approaches it, or on the far side with the tip.
-    function edgeSpeed(axis,extent) {
-      if(axis==='x' && leftHanded && pose.contacts){
-        if(pose.x>extent-edge)return speed(pose.x,extent);
-        return Math.min(0,speed(Math.min(...pose.contacts.map(p=>p.x)),extent));
-      }
-      if(!pose.contacts || pose[axis]<edge)return speed(pose[axis],extent);
-      const outer=Math.max(pose.contacts[0][axis],pose.contacts[1][axis]);
-      return Math.max(0,speed(outer,extent));
-    }
-    const dx=edgeSpeed('x',width),dy=edgeSpeed('y',height);
+    const dx=speed(pose.x,width),dy=speed(pose.y,height);
     if (dx || dy) {
       panX += dx * 140 * dt / zoom; panY += dy * 140 * dt / zoom;
       moveGrab(); defer();
@@ -259,7 +245,6 @@ export function mountDrawer(container, { pieces = [], leftHanded=false, onUpdate
     }
     for (const p of layers) if (p !== grab?.piece) drawPiece(p);
     if (grab) drawPiece(grab.piece);
-    if (pose) drawTweezers(ctx, pose);
   }
   function local(e) {
     const b = canvas.getBoundingClientRect();
@@ -304,7 +289,7 @@ export function mountDrawer(container, { pieces = [], leftHanded=false, onUpdate
   function moveGrab() {
     if (!grab || !pose) return;
     const w = world(pose);
-    // Rotate the piece around the precise spot caught by the tips, not its center.
+    // Rotate the piece around the first fingertip.
     const turn = (pose.fingerAngle??0) - grab.fingerAngle;
     const cos = Math.cos(turn), sin = Math.sin(turn);
     grab.piece.x = w.x + grab.dx * cos - grab.dy * sin;
@@ -329,25 +314,24 @@ export function mountDrawer(container, { pieces = [], leftHanded=false, onUpdate
   }
   function pairPose() {
     const [a,b] = pointers.values();
-    const p=toolGesture.pose(a,b,{width,height});
-    // A drawer piece can turn about its grip while the steel stays on its diagonal.
+    const span=Math.hypot(b.x-a.x,b.y-a.y);
+    const p={x:a.x,y:a.y,span};
     // Choose the nearest angle of the finger line as it crosses ±π or the fingers cross.
     const angle=Math.atan2(b.y-a.y,b.x-a.x), previous=pose?.fingerAngle??angle;
-    p.fingerAngle=p.rawSpacing<11?previous:angle+Math.PI*Math.round((previous-angle)/Math.PI);
+    p.fingerAngle=span<11?previous:angle+Math.PI*Math.round((previous-angle)/Math.PI);
     return p;
   }
   function startPair() {
-    toolGesture.reset();
     seeking = true;
     lastSingle = null;
     twoFingerPose();
   }
   function twoFingerPose(canPickUp = true) {
     pose = pairPose();
-    const grip = pose.grip;
-    if (grab && grip < .52) { moveGrab(); place(true); seeking = false; }
-    if (canPickUp && !grab && grip >= .83 && seeking) grabAt(pose);
-    if (grip < .52) seeking = true;
+    const span=pose.span;
+    if (grab && span>85) { moveGrab(); place(true); seeking = false; }
+    if (canPickUp && !grab && span<=65 && seeking) grabAt(pose);
+    if (span>85) seeking = true;
     moveGrab();
   }
   function down(e) {
@@ -357,7 +341,7 @@ export function mountDrawer(container, { pieces = [], leftHanded=false, onUpdate
     pointers.set(e.pointerId, pos);
     try { canvas.setPointerCapture(e.pointerId); } catch {}
     if (e.pointerType === 'mouse') {
-      const mousePose = { ...pos, spacing:CLOSED_SPACING, rotation };
+      const mousePose=pos;
       if (grabAt(mousePose)) {
         pose = mousePose; moveGrab();
       }
@@ -371,7 +355,7 @@ export function mountDrawer(container, { pieces = [], leftHanded=false, onUpdate
     if (!pointers.has(e.pointerId)) return;
     const pos = local(e); pointers.set(e.pointerId, pos);
     if (e.pointerType === 'mouse' && grab) {
-      pose = {...pos, spacing:CLOSED_SPACING, rotation}; moveGrab();
+      pose=pos; moveGrab();
     } else if (pointers.size === 2) pairDirty = true;
     else if (lastSingle) {
       panX -= (pos.x - lastSingle.x) / zoom; panY -= (pos.y-lastSingle.y)/zoom;
@@ -396,9 +380,6 @@ export function mountDrawer(container, { pieces = [], leftHanded=false, onUpdate
     pairDirty = false;
     place(deliberate);
     pointers.delete(e.pointerId);
-    toolGesture.reset();
-    // Keep the last tip, rotation, opening and real handle contacts on screen.
-    // Lifting the remaining single finger is not another tool movement.
     lastSingle = pointers.size === 1 ? pointers.values().next().value : null;
     seeking = true;
     defer();
@@ -407,7 +388,6 @@ export function mountDrawer(container, { pieces = [], leftHanded=false, onUpdate
     if (pairDirty && pointers.size === 2) pose = pairPose();
     place(false);
     pointers.clear();
-    toolGesture.reset();
     pairDirty = false;
     lastSingle = null;
     seeking = true;
@@ -491,6 +471,6 @@ export function mountDrawer(container, { pieces = [], leftHanded=false, onUpdate
   return () => {
     disposed = true; abort.abort(); observer.disconnect(); cancelAnimationFrame(raf);
     if (dialog.open) dialog.close();
-    pointers.clear(); toolGesture.reset();
+    pointers.clear();
   };
 }
