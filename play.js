@@ -462,8 +462,8 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
   let lastRender=0,demoDone=false,lastCommit=0,pendingTouch=false;
   let lastBuzz=-Infinity,buzzing=false;
   function pulse(ms){
-    if(demo || !navigator.vibrate)return;
-    navigator.vibrate(ms);buzzing=ms===140;
+    if(demo || typeof navigator.vibrate!=='function')return;
+    try{buzzing=navigator.vibrate(ms) && ms===140;}catch{buzzing=false;}
   }
   function stopBuzz(){
     if(buzzing)pulse(0);
@@ -652,30 +652,44 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
   function samplePair(){
     if(!pinch || points.size!==2)return;
     const [a,b]=points.values(),span=Math.hypot(a.x-b.x,a.y-b.y),mid=midpoint();
-    if(!pinch.tried){
+    if(!pinch.anchor){
       pinch.widest=Math.max(pinch.widest,span);
       if(span<=96 && (span<=38 || pinch.widest-span>=5)){
-        pinch.tried=true;
-        if(take(pinch.first)){pinch.anchor={...pose};pinch.mid=mid;pinch.closedSpan=span;}
+        if(take(a)||take(mid)||take(b)){pinch.anchor={...pose};pinch.mid=mid;pinch.closedSpan=span;}
       }
       return;
     }
-    if(!pinch.anchor)return;
-    if(span>pinch.closedSpan+34){release(true);pinch.anchor=null;return;}
+    if(span>pinch.closedSpan+34){release(true);pinch.anchor=null;pinch.widest=span;return;}
     pull({x:pinch.anchor.x+mid.x-pinch.mid.x,y:pinch.anchor.y+mid.y-pinch.mid.y});
   }
   function startStroke(p){
     const r=patchRect(),uv=world(p),edge=sheet.edgeAt(uv.u,uv.v,r.w,r.h);
-    stroke=edge?{p,edge}:null;
+    const inside=edge && ((uv.u-edge.u)*r.w*edge.nx+(uv.v-edge.v)*r.h*edge.ny>=-.25);
+    stroke={start:p,last:uv,edge:inside?edge:null};
   }
   function swipe(p){
-    if(!stroke)return;
-    const {edge,p:start}=stroke,dx=p.x-start.x,dy=p.y-start.y,r=patchRect();
-    const travel=Math.hypot(dx,dy),minimum=clamp(Math.min(r.w,r.h)*.1,8,16);
-    if(travel<minimum)return;
+    if(!stroke || sheet.done)return;
+    const r=patchRect(),uv=world(p);
+    if(uv.u===stroke.last.u && uv.v===stroke.last.v)return;
+    let edge=sheet.edgeCrossing(stroke.last,uv,r.w,r.h);
+    stroke.last=uv;
+    if(!edge && stroke.edge){
+      const dx=p.x-stroke.start.x,dy=p.y-stroke.start.y,travel=Math.hypot(dx,dy);
+      if(travel>=clamp(Math.min(r.w,r.h)*.1,8,16) &&
+         dx*stroke.edge.nx+dy*stroke.edge.ny>=travel*.42)edge=stroke.edge;
+    }
+    if(!edge)return;
+    const lifted=sheet.liftEdge(edge,r.w,r.h);
+    if(!lifted)return;
     stroke=null;
-    if(dx*edge.nx+dy*edge.ny<travel*.42)return;
-    if(sheet.liftEdge(edge,r.w,r.h)){pulse(22);commit();frameSoon();}
+    pulse(38);
+    const pieces=[];
+    if(lifted.fragment){
+      const f=lifted.fragment,fragment=drawerFragment(f);
+      pieces.push(fragment);
+      dropTorn(fragment,f.drape,r,p,null);
+    }
+    commit(pieces);frameSoon();
   }
   function pointerDown(e){
     if(loadError){load();return;}
@@ -689,7 +703,7 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
     }else{
       stroke=null;
       const [first,second]=points.values();
-      pinch={first:{...first},widest:Math.hypot(first.x-second.x,first.y-second.y),tried:false};
+      pinch={widest:Math.hypot(first.x-second.x,first.y-second.y)};
       samplePair();
     }
   }
@@ -698,7 +712,12 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
     const p=loc(e);points.set(e.pointerId,p);
     if(pinch){pendingTouch=true;frameSoon();}
     else if(mouse && (holding||hanging))pull(p);
-    else swipe(p);
+    else if(stroke){
+      for(const sample of e.getCoalescedEvents?.()??[]){
+        swipe(loc(sample));if(!stroke)break;
+      }
+      swipe(p);
+    }
   }
   function pointerEnd(e){
     if(!points.has(e.pointerId))return;
@@ -707,6 +726,7 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
     if(pinch && pendingTouch)samplePair();
     pendingTouch=false;points.delete(e.pointerId);stroke=null;pinch=null;mouse=false;
     release(true,normal);
+    if(normal && points.size===1 && !sheet.done)startStroke(points.values().next().value);
   }
   function resetInput(){
     points.clear();stroke=null;pinch=null;mouse=false;pendingTouch=false;release(true,false);

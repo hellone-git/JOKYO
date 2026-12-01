@@ -234,6 +234,7 @@ export class PeelSheet {
     return {u,v};
   }
   _syncAnchors() {
+    this._swipeEdges=null;
     for(const n of this.nodes){
       n.attached=n.faces.some(i=>this.triangles[i].active && this.triangles[i].bond>0);
     }
@@ -352,40 +353,88 @@ export class PeelSheet {
     return best;
   }
 
+  // Test the travel between input samples, even when both samples are on skin.
+  // A fold exposes both its moving lip and the line still bonded to the skin.
+  edgeCrossing(from,to,w,h){
+    const dx=(to.u-from.u)*w,dy=(to.v-from.v)*h;
+    if(!dx&&!dy)return null;
+    if(!this._swipeEdges){
+      this._swipeEdges=[];
+      for(let face=0;face<this.triangles.length;face++){
+        const t=this.triangles[face];if(!t.active)continue;
+        for(let j=0;j<3;j++){
+          const e=this.edges[t.edges[j]],other=this.triangles[e.f===face?e.g:e.f];
+          if(!other?.active || e.broken || (t.bond>0 && other.bond<=0))
+            this._swipeEdges.push({face,j});
+        }
+      }
+    }
+    let hit=null,first=Infinity;
+    for(const {face,j} of this._swipeEdges){
+      const ids=this.triangles[face].i,a=this.nodes[ids[j]],b=this.nodes[ids[(j+1)%3]];
+      const sx=(b.x-a.x)*w,sy=(projectedY(b)-projectedY(a))*h;
+      const det=cross(dx,dy,sx,sy);
+      if(Math.abs(det)<1e-8)continue;
+      const x=(a.x-from.u)*w,y=(projectedY(a)-from.v)*h;
+      const time=cross(x,y,sx,sy)/det,along=cross(x,y,dx,dy)/det;
+      if(time< -1e-8 || time>1+1e-8 || time>=first || along< -1e-8 || along>1+1e-8)continue;
+      // Mesh triangles are wound clockwise in screen coordinates. Use their
+      // material normal so a turned-over lip still responds to inward strokes.
+      const ux=(b.u-a.u)*w,uy=(b.v-a.v)*h,len=Math.hypot(ux,uy);
+      const nx=-uy/len,ny=ux/len;
+      if(dx*nx+dy*ny<=0)continue;
+      first=time;
+      hit={face,u:from.u+time*dx/w,v:from.v+time*dy/h,nx,ny};
+    }
+    return hit;
+  }
+
   liftEdge(edge,w,h){
     if(!edge || this.held || !this.triangles[edge.face]?.active)return null;
     const domain=this._component(edge.face,true);
     const t=this.triangles[edge.face];
     let lift=this.starters.find(l=>domain.dist[l.face]>=0 && domain.dist[l.face]<=12 &&
-      Math.hypot((t.u-this.triangles[l.face].u)*w,(t.v-this.triangles[l.face].v)*h)<=20);
+      Math.hypot((t.u-this.triangles[l.face].u)*w,(t.v-this.triangles[l.face].v)*h)<=20) ||
+      this.starters.find(l=>domain.dist[l.face]>=0 && l.count>=l.needed &&
+        (l.faces.includes(edge.face)||t.edges.some(id=>{
+          const e=this.edges[id];return l.faces.includes(e.f===edge.face?e.g:e.f);
+        })));
     if(!lift){
       lift={face:edge.face,origin:{...edge},count:0,needed:clamp(Math.round(2.45+2*(this.stiffness-.85)+(t.hardness??.5)),2,4),faces:[]};
       this.starters.push(lift);
     }
-    if(lift.count>=lift.needed)return null;
-    lift.count++;
+    const continuing=lift.count>=lift.needed;
+    if(!continuing)lift.count++;
     const {faces}=this._component(lift.face,true);
     const bonded=faces.filter(id=>this.triangles[id].bond>0);
-    // Consecutive nested neighborhoods are released from the same edge.
-    // At least one skin bond on this island must survive for the pull.
-    const batch=Math.min(Math.max(0,bonded.length-1),Math.max(1,Math.min(18,Math.ceil(faces.length*.018))));
+    const batch=continuing ? Math.min(bonded.length,Math.ceil(faces.length*.12)) :
+      Math.min(Math.max(0,bonded.length-1),Math.max(1,Math.min(18,Math.ceil(faces.length*.018))));
     for(const id of bonded.slice(0,batch)){this.triangles[id].bond=0;lift.faces.push(id);}
+    if(continuing && batch===bonded.length){
+      const fragment=this._collect(faces);
+      this.starters=this.starters.filter(l=>this.triangles[l.face].active);
+      this._syncAnchors();
+      return {...lift,fragment};
+    }
+    lift.faces=lift.faces.filter(f=>domain.dist[f]>=0);
     // The curled lip holds its rest shape between nail strokes. Transfer
     // those vertices back to the gravity solver as soon as this island is held.
     lift.prepared=true;
     const vertices=new Set(lift.faces.flatMap(f=>this.triangles[f].i));
     for(const id of vertices)this.nodes[id].starterFold=false;
     this._syncAnchors();
-    const root=this.triangles[lift.face],depth=clamp(Math.min(w,h)*.13,5,15);
+    const root=this.triangles[lift.face],short=Math.min(w,h);
+    const progress=continuing?lift.faces.length/faces.length:0;
+    const depth=clamp(short*.13,5,15)+short*.16*progress;
     const cell=Math.min(w/this.width,h/this.height);
     const angle=2.18*lift.count/lift.needed;
-    const radius=Math.max(10,Math.min(w,h)*.19);
+    const radius=Math.max(10,short*.19)+Math.hypot(w,h)*progress;
     for(const id of vertices){
       const n=this.nodes[id];if(n.attached)continue;
       const weight=clamp(1-Math.hypot((n.u-root.u)*w,(n.v-root.v)*h)/radius,0,1);
       const arm=Math.min(depth,n.toSkin*cell)*weight;
       const inward=arm*(1-Math.cos(angle)),rise=arm*Math.sin(angle);
-      n.z=rise/h;n.x=n.u+edge.nx*inward/w;n.y=n.v+edge.ny*inward/h;
+      n.z=rise/h;n.x=n.u+lift.origin.nx*inward/w;n.y=n.v+lift.origin.ny*inward/h;
       n.ox=n.oy=n.oz=n.vx=n.vy=n.vz=0;
     }
     for(const id of vertices)this.nodes[id].starterFold=true;

@@ -89,7 +89,7 @@ function play(stage, demo) {
     <h1>${demo ? 'かさぶた' : String(stage.id).padStart(2,'0')+'　'+stage.name}</h1>
     ${demo ? '<button id="skip" type="button">スキップ</button>' : '<button id="reset" type="button">リセット</button>'}</header>
     <div class="play-field"><canvas aria-label="${demo ? '指でかさぶたを剥がす操作案内' : stage.name+'のかさぶたを指で剥がす'}"></canvas>
-    ${demo ? '<p class="guide-hint" aria-live="polite">一本指で、同じ縁を肌の側から内側へ数回なぞります。</p>' : ''}</div>
+    ${demo ? '<p class="guide-hint" aria-live="polite">肌からかさぶたへ、一本指でなぞります。縁に触れるたびに少しめくれます。</p>' : ''}</div>
     </section>`;
   app.querySelector('#back').onclick = () => closeScreen(demo ? 'home' : 'stages');
   if (demo) app.querySelector('#skip').onclick = () => closeScreen('stages');
@@ -116,8 +116,8 @@ function play(stage, demo) {
     onGuideStep(step) {
       const mouse=window.matchMedia('(hover: hover) and (pointer: fine)').matches;
       field.querySelector('.guide-hint').textContent=[
-        mouse?'同じ縁を、肌の側から内側へ数回ドラッグします。':'一本指で、同じ縁を肌の側から内側へ数回なぞります。',
-        mouse?'浮いた縁を押したままにします。':'浮いた縁に一本目の指を置き、近くでもう一本の指を寄せてつまみます。',
+        mouse?'肌から縁へ、繰り返しドラッグすると少しずつめくれます。':'肌からかさぶたへ、一本指でなぞります。縁に触れるたびに少しめくれます。',
+        mouse?'浮いた縁を押したままにします。':'一本指のまま最後まで剥がせます。つまむときは、浮いた縁に指を置き、もう一本を寄せます。',
         mouse?'そのまま引くと、残りが剥がれます。':'つまんだまま二本指で引きます。引いている間は振動します。'
       ][step];
     },
