@@ -1,3 +1,5 @@
+import {ACTIVITY_STAGES} from './activity-stages.js';
+
 // Progress and the fragments it releases share one transaction. A revision on
 // every stage prevents an older tab from replaying a different peel of that run.
 const DATABASE = 'jokyo-game';
@@ -312,18 +314,30 @@ export async function openStore({onError, onConflict} = {}) {
   function settlePending(stageId) {
     const current = state.plays[stageId];
     const pendingChip = current?.pendingChip;
-    if (!pendingChip) return false;
+    // Numbered activities can gain new targets between releases. Keep their
+    // original indices and claims, including a piece still held at shutdown.
+    const level = current?.level && stageId === current.kind + '-' + current.level
+      ? ACTIVITY_STAGES[current.kind]?.find(stage => stage.id === current.level) : null;
+    const count = level?.targets.length;
+    const expand = !current?.done && Array.isArray(current?.collected) && current.collected.length < count;
+    if (!pendingChip && !expand) return false;
     const settled = {...current};
+    if (expand) {
+      settled.collected = Array.from({length:count}, (_, i) => current.collected[i] === true);
+      settled.progress = Array.from({length:count}, (_, i) => current.progress?.[i] ?? 0);
+      if (current.chipped) settled.chipped = Array.from({length:count}, (_, i) => current.chipped[i] === true);
+      if (!pendingChip) return savePlay(stageId, settled);
+    }
     delete settled.pendingChip;
     settled.heldWhenSaved = false;
     if (typeof stageId === 'string' && Array.isArray(current.collected)) {
       const {kind, index, variant} = pendingChip.fragment;
       // A sheared ear flake still has an attached, playable remainder.
       if (kind !== 'ear' || variant !== 'chip') {
-        settled.collected = [...current.collected];
+        settled.collected = [...settled.collected];
         settled.collected[index] = true;
         if (Array.isArray(current.progress)) {
-          settled.progress = [...current.progress];
+          settled.progress = [...settled.progress];
           settled.progress[index] = 1;
         }
       }

@@ -1,3 +1,4 @@
+import { legacyNailStage, nailDrawerBounds } from './activity-nail.js';
 import { STAGES } from './stages.js';
 import { detailedCrust, crustDepthPx, drawCrustStack, prepareCrustRelief } from './crust-relief.js';
 import { drawActivityPiece, prepareActivityPieces } from './activity-art.js';
@@ -15,6 +16,8 @@ function specimenBounds(piece) {
   const standard = specimenSizes.get(piece.kind);
   if (!standard) return;
   const original = ACTIVITY_STAGES[piece.kind]?.[piece.level-1]?.targets[piece.index];
+  if (piece.kind === 'nail' && piece.nailProfile)
+    return nailDrawerBounds(original || legacyNailStage.targets[0],piece.nailProfile);
   if (!original || piece.kind === 'pimple') return standard;
   if (piece.kind === 'hair') {
     // Include the lateral excursion of a curl or bend when sizing the stamp.

@@ -1,3 +1,6 @@
+import { createNailField, drawNailDrawerPiece, legacyNailStage } from './activity-nail.js';
+import {createHairField, drawHairSpecimen, hairHitDistance, hairPoint} from './activity-hair.js';
+import { waxPose, waxHitDistance } from './activity-ear.js';
 import { drawActivityTool } from './activity-tool.js';
 import { ACTIVITY_STAGES } from './activity-stages.js';
 
@@ -5,21 +8,17 @@ const clamp = (n, min, max) => Math.max(min, Math.min(max, n));
 const halfPi = Math.PI / 2;
 const assets = new Map();
 
-// u, v are landmarks on the uncropped photograph. The nail's free edge and
-// the lower rim of the concha must stay registered through viewport changes.
+// u, v are landmarks on the uncropped photographs used for legacy sessions.
 const anatomy = {
   ear: { focus: .55, marks: [
     { u: .504, v: .562, w: 30, h: 17, angle: -.36, dirX: .78, dirY: -.63 },
     { u: .548, v: .548, w: 27, h: 16, angle: -.49, dirX: .67, dirY: -.74 },
     { u: .576, v: .531, w: 20, h: 12, angle: -.63, dirX: .68, dirY: -.73 }
   ] },
-  nail: { focus: .60, marks: [
-    { u: .616, v: .630, w: 22, h: 15, dirX: .25, dirY: .968 }
-  ] },
   hair: { focus: .50, marks: [
-    { u: .43, v: .53, w: 5, h: 32, dirX: .32, dirY: -.947 },
-    { u: .64, v: .39, w: 4, h: 23, dirX: -.23, dirY: -.973 },
-    { u: .56, v: .66, w: 5, h: 27, dirX: .48, dirY: -.877 }
+    { u: .43, v: .53, material:'dark', w: 5, h: 32, dirX: .32, dirY: -.947 },
+    { u: .64, v: .39, material:'dark', w: 4, h: 23, dirX: -.23, dirY: -.973 },
+    { u: .56, v: .66, material:'coarse', w: 5, h: 27, dirX: .48, dirY: -.877 }
   ] },
   pimple: { focus: .50, marks: [
     { u: .513, v: .516, w: 24, h: 21, dirX: .02, dirY: -.9998 }
@@ -176,7 +175,7 @@ function drawLegacyPiece(ctx, piece, width, height) {
 // in the jaws and in the drawer. Old unnumbered sessions retain their artwork.
 const materialPhotos=new Map();
 export async function prepareActivityPieces(kind) {
-  if(kind==='ear'||kind==='nail')materialPhotos.set(kind,await photo(kind,'materials'));
+  if(kind==='ear'||kind==='nail'||kind==='hair')materialPhotos.set(kind,await photo(kind,'materials'));
 }
 const nailCells={straight:0,spread:1,fluff:2,grime:3,crumb:3,hangnail:4,sheet:5};
 function samplePiece(ctx,kind,index,level,mark,variant) {
@@ -199,36 +198,17 @@ function samplePiece(ctx,kind,index,level,mark,variant) {
   ctx.restore();return true;
 }
 
-// Start and end are physical contact points, so curls straighten smoothly
-// under tension and no interpolated curve can drift past the closed jaws.
-function shaft(ctx,x,y,ex,ey,shape,color,thickness,strain,rootBulb=false) {
-  const dx=ex-x,dy=ey-y,length=Math.max(1,Math.hypot(dx,dy)),nx=-dy/length,ny=dx/length;
-  const path=new Path2D();
-  const ribbon=[];
-  for(let k=0;k<=28;k++){
-    const t=k/28;
-    let bend=shape==='curly'?Math.sin(t*2.75*Math.PI)*Math.sin(t*Math.PI)*length*.23:
-      shape==='bent'?(Math.sin(t*Math.PI)*.25-Math.sin(t*2*Math.PI)*.13)*length:
-      Math.sin(t*Math.PI)*length*.047;
-    bend*=1-.86*strain;
-    const cx=x+dx*t+nx*bend,cy=y+dy*t+ny*bend;
-    const r=thickness*.5*Math.pow(1-t,.56);
-    ribbon.push({x:cx-nx*r,y:cy-ny*r});
-    if(k===0)path.moveTo(cx+nx*r,cy+ny*r);else path.lineTo(cx+nx*r,cy+ny*r);
-  }
-  for(let k=ribbon.length-1;k>=0;k--)path.lineTo(ribbon[k].x,ribbon[k].y);
-  path.closePath();
-  ctx.save();ctx.translate(.68,.87);
-  ctx.fillStyle='rgba(71,47,31,.41)';ctx.fill(path);ctx.restore();
-  ctx.fillStyle=color;ctx.fill(path);
-  if(rootBulb)ellipse(ctx,x,y,thickness*.72,thickness*.88,'#bb9a75',Math.atan2(dy,dx));
-}
 export function drawActivityPiece(ctx,piece,width,height) {
-  const {kind,index=0,level,variant}=piece, mark=ACTIVITY_STAGES[kind]?.[level-1]?.targets[index];
+  const {kind,index=0,level,variant}=piece;
+  const mark=ACTIVITY_STAGES[kind]?.[level-1]?.targets[index] ?? (kind==='hair' && !level ? anatomy.hair.marks[index] : null);
+  if(kind==='nail'&&piece.nailProfile&&materialPhotos.has('nail')) {
+    return drawNailDrawerPiece(ctx,piece,mark || legacyNailStage.targets[0],materialPhotos.get('nail'),width,height);
+  }
   if(!mark||kind==='pimple')return drawLegacyPiece(ctx,piece,width,height);
   if(kind==='hair') {
-    const thickness=Math.max(.85,Math.min(width*.28,height*mark.w/mark.h*.55));
-    shaft(ctx,-width*.17,height*.43,width*.23,-height*.45,mark.shape,mark.color,thickness,0,true);
+    const atlas=materialPhotos.get('hair');
+    if(atlas)drawHairSpecimen(ctx,atlas,mark,index,width,height);
+    else drawLegacyPiece(ctx,piece,width,height);
   } else {
     ctx.save();ctx.scale(width,height);
     const painted=samplePiece(ctx,kind,index,level,mark,variant);
@@ -279,17 +259,22 @@ function skinPatch(background, mark) {
 }
 
 export async function createActivityArt(kind,canvas,stage) {
+  if(kind==='nail') {
+    const [background,atlas]=await Promise.all([photo('nail'),photo('nail','materials')]);
+    return createNailField(canvas,stage || legacyNailStage,background,atlas,drawActivityTool);
+  }
   if(kind==='pimple'&&stage) {
     const {createPimpleArt}=await import('./pimple-art.js');
     return createPimpleArt(canvas,stage);
   }
   const scene=stage?{focus:stage.focus,marks:stage.targets.map(m=>({...m,u:m.x,v:m.y}))}:anatomy[kind];
   if(!scene) throw new Error('対象のコンテンツが見つかりません');
-  const [,background,pads]=await Promise.all([stage?prepareActivityPieces(kind):null,
+  const [,background,pads]=await Promise.all([(stage||kind==='hair')?prepareActivityPieces(kind):null,
     photo(kind,stage?.image.endsWith('/ear-canal.webp')?'canal':'base'),kind==='pimple'?
     Promise.all([photo('pimple','thumb'),photo('pimple','index')]):null]);
   const ctx=canvas.getContext('2d');
-  const patches=(kind==='pimple'||kind==='hair')?scene.marks.map(m=>skinPatch(background,m)):[];
+  const hair=kind==='hair' ? createHairField(background,materialPhotos.get('hair'),scene.marks) : null;
+  const patches=kind==='pimple'?scene.marks.map(m=>skinPatch(background,m)):[];
   let width=1,height=1,ratio=1,zoom=1,sizing=1,left=0,top=0,targets=[];
 
   function resize() {
@@ -303,8 +288,8 @@ export async function createActivityArt(kind,canvas,stage) {
     // cover crop would hide a spot, give the working field a little more room.
     if(stage) {
       const margin=Math.min(46,Math.min(w,h)*.12);
-      const spanX={ear:.60,nail:.62,hair:.43}[kind];
-      const spanY={ear:.47,nail:.28,hair:.46}[kind];
+      const spanX={ear:.60,hair:.43}[kind];
+      const spanY={ear:.47,hair:.46}[kind];
       zoom=Math.min(zoom,(w-2*margin)/(background.width*spanX),
         (h-2*margin)/(background.height*spanY));
     }
@@ -315,22 +300,18 @@ export async function createActivityArt(kind,canvas,stage) {
     targets=scene.marks.map(m=>({
       x:(left+m.u*imageW)/width, y:(top+m.v*imageH)/height,
       dirX:m.dirX, dirY:m.dirY, hitRadius:clamp(30*sizing,26,38),
-      contactRadius:clamp((kind==='hair'?3.3:kind==='ear'?Math.min(m.h*.40,7):kind==='nail'?
-        Math.min(6,m.h*.6):7)*sizing,2.7,10)
+      contactRadius:clamp((kind==='hair'?3.3:kind==='ear'?Math.min(m.h*.40,7):7)*sizing,2.7,10)
     }));
   }
   function getGripPoint(i,progress=0,chipped=false) {
     resize();
     const root=targets[i],m=scene.marks[i];
     if(!root) return null;
-    if(stage&&kind==='nail'&&m.shape==='spread'){
-      const side=Math.sign(m.dirX)||1;
-      return {x:root.x+(side*m.w*.46+progress*m.dirX*m.w*.35)*sizing/width,
-        y:root.y+(2.2+progress*m.dirY*m.w*.40)*sizing/height};
+    if(hair){
+      const point=hairPoint(m,i,{x:root.x*width,y:root.y*height},sizing,.73);
+      return {x:point.x/width,y:point.y/height};
     }
-    const tip=kind==='hair'?m.h*(.72+.35*progress):kind==='nail'?
-      (stage?(m.w*(m.shape==='spread'?.43:m.shape==='straight'?.34:.22)+progress*m.w*.51):5+10*progress):
-      kind==='ear'?(stage?m.h*.25+6*progress:3+7*progress):0;
+    const tip=kind==='ear'?(stage?m.h*.25+6*progress:3+7*progress):0;
     const seamOffset=kind==='ear'&&chipped?-.13*m.w*sizing:0;
     return {x:root.x+(tip*sizing*root.dirX+seamOffset*Math.cos(m.angle||0))/width,
       y:root.y+(tip*sizing*root.dirY+seamOffset*Math.sin(m.angle||0))/height};
@@ -345,15 +326,25 @@ export async function createActivityArt(kind,canvas,stage) {
     ctx.save();ctx.translate(x+dx,y+dy);ctx.scale(sx,sy);
     ctx.drawImage(patch,-side/2,-side/2,side,side);ctx.restore();
   }
-  function earOnSkin(i,m,x,y,p,chipped) {
-    const u=sizing, lift=p*7*u, turn=m.angle-.43*p;
-    const edge=m.w*u*.19;
-    const cx=x-Math.cos(turn)*edge, cy=y-Math.sin(turn)*edge;
-    ctx.save();ctx.translate(cx,cy+.9+lift*.54);ctx.rotate(m.angle);
-    ctx.scale(m.w*u*(chipped?.43:.60),m.h*u*.54);
-    ellipse(ctx,0,0,1,1,radial(ctx,0,0,1,[[0,'rgba(72,39,18,.57)'],[.65,'rgba(80,43,16,.22)'],[1,'rgba(89,54,31,0)']]));
+  function earOnSkin(i,m,x,y,p,chipped,held) {
+    const pose=waxPose(m,sizing,x,y,p,held);
+    const lift=p*4*sizing;
+    ctx.save();ctx.translate(pose.x,pose.y+.9+lift*.54);ctx.rotate(pose.angle);
+    ctx.scale(pose.width*(chipped?.43:.55),pose.height*.51);
+    ellipse(ctx,0,0,1,1,radial(ctx,0,0,1,[[0,'rgba(72,39,18,.53)'],[.62,'rgba(80,43,16,.20)'],[1,'rgba(89,54,31,0)']]));
     ctx.restore();
-    pieceAt(i,cx,cy,m.w*u,m.h*u*(1-.20*p),turn,chipped?'remainder':undefined);
+    pieceAt(i,pose.x,pose.y,pose.width,pose.height,pose.angle,chipped?'remainder':undefined);
+  }
+  function hitDistance(i,tip,p=0,chipped=false) {
+    if(hair){
+      resize();const root=targets[i];
+      return root ? hairHitDistance(scene.marks[i],i,{x:root.x*width,y:root.y*height},sizing,tip) : Infinity;
+    }
+    if(kind!=='ear')return null;
+    const grip=getGripPoint(i,p,chipped);
+    if(!grip)return Infinity;
+    const pose=waxPose(scene.marks[i],sizing,grip.x*width,grip.y*height,p);
+    return waxHitDistance(pose,tip,chipped,sizing);
   }
   function renderTarget(i,frame) {
     const t=targets[i],m=scene.marks[i],a=frame.active?.index===i?frame.active:null;
@@ -365,63 +356,27 @@ export async function createActivityArt(kind,canvas,stage) {
         const source=getGripPoint(i,0,true);
         earOnSkin(i,m,source.x*width,source.y*height,0,true);
       }
-      if(kind==='hair'){
-        const thickness=stage?m.w*.54*u:1.6*u;
-        shaft(ctx,pos.x+3*u,pos.y+m.h*.9*u,pos.x,pos.y,m.shape||'straight',
-          m.color||'#39291e',thickness,0,true);
-      } else {
-        const drop=kind==='nail'?m.w*.29:kind==='pimple'?2:0;
-        const w=kind==='pimple'?10:m.w, h=kind==='pimple'?14:m.h;
-        pieceAt(i,pos.x,pos.y+drop*u,w*u,h*u,kind==='nail'?Math.PI*.49:m.angle||0,a.variant);
+      if(kind==='ear') {
+        // Separation only removes the contact shadow. The specimen retains
+        // its size and the place on its surface that was caught by the jaws.
+        const pose=waxPose(m,u,pos.x,pos.y,1,a);
+        if(a.variant==='chip') {
+          // The brittle chip can be caught from either side of a flake.
+          // Keep its newly separated texture directly between the tips.
+          pieceAt(i,pos.x,pos.y,pose.width,pose.height,pose.angle,'chip');
+        }else pieceAt(i,pose.x,pose.y,pose.width,pose.height,pose.angle,a.variant);
+        return;
       }
+      const drop=kind==='pimple'?2:0;
+      const w=kind==='pimple'?10:m.w, h=kind==='pimple'?14:m.h;
+      pieceAt(i,pos.x,pos.y+drop*u,w*u,h*u,m.angle||0,a.variant);
       return;
     }
     if(frame.collected?.[i]||(m.coveredBy!=null&&!frame.collected?.[m.coveredBy]))return;
     const grip=getGripPoint(i,p,chipped),gx=grip.x*width,gy=grip.y*height;
     const ex=pos?.x??gx,ey=pos?.y??gy,dx=ex-gx,dy=ey-gy;
     if(kind==='ear'){
-      if(stage?.wax==='wet'&&(a||p)){
-        const length=Math.hypot(ex-rx,ey-ry);
-        if(length>3*u){
-          ctx.save();ctx.translate(rx,ry);ctx.rotate(Math.atan2(ey-ry,ex-rx));
-          const r=m.h*u;
-          const shine=ctx.createLinearGradient(0,-r*.24,0,r*.24);
-          shine.addColorStop(0,'rgba(125,64,19,.86)');shine.addColorStop(.36,'rgba(223,155,66,.80)');
-          shine.addColorStop(.55,'rgba(248,192,105,.85)');shine.addColorStop(1,'rgba(127,67,20,.79)');
-          ctx.beginPath();ctx.moveTo(0,-r*.27);ctx.bezierCurveTo(length*.38,-r*.06,length*.73,-r*.016,length,-r*.14);
-          ctx.lineTo(length,r*.12);ctx.bezierCurveTo(length*.65,r*.024,length*.32,r*.12,0,r*.29);
-          ctx.closePath();ctx.fillStyle=shine;ctx.fill();ctx.restore();
-        }
-      }
-      earOnSkin(i,m,ex,ey,p,chipped);
-    }else if(kind==='nail'){
-      const visible=Math.max(3*u,Math.hypot(ex-rx,ey-ry));
-      const angle=Math.atan2(ey-ry,ex-rx);
-      const isWide=m.shape==='spread'||m.shape==='fluff'||m.shape==='sheet';
-      const projected=Math.max(visible+2*u,m.w*u*(isWide?.69:.38));
-      const thickness=(m.h||12)*u*(.95+.15*p);
-      // The visible end tracks the exact jaw center. Its lower layers remain
-      // underneath the free edge until the bundle has been pulled outward.
-      ctx.save();ctx.translate(ex,ey);ctx.rotate(angle);
-      ctx.translate(-projected*.43,0);
-      drawActivityPiece(ctx,{kind,index:i,level:stage?.id},projected,thickness);
-      if(m.shape==='straight') {
-        // One loose textile filament extends beyond its matte bundle all the
-        // way to the grippable end. Fine cutout wisps can be subpixel here.
-        const tip=projected*.43;
-        ctx.beginPath();ctx.moveTo(-projected*.3,-.15*u);
-        ctx.bezierCurveTo(-projected*.05,.6*u,projected*.25,-1.4*u,tip,0);
-        line(ctx,'rgba(62,45,32,.86)',.85*u);
-      }
-      ctx.restore();
-    }else if(kind==='hair'){
-      const strain=a?clamp(Math.hypot(dx,dy)/(24*u),0,1):0;
-      const sx=clamp(dx*.025,-3*u,3*u),sy=clamp(dy*.025,-3*u,3*u);
-      if(strain)skinShift(i,rx,ry,sx,sy,1+strain*.08,1+strain*.08);
-      const bx=rx+sx,by=ry+sy;
-      ellipse(ctx,bx,by,3.1*u,2.6*u,radial(ctx,bx,by,3.2*u,
-        [[0,'rgba(82,46,32,.52)'],[.49,'rgba(134,84,60,.26)'],[1,'rgba(174,111,72,0)']]));
-      shaft(ctx,bx,by,ex,ey,m.shape||'straight',m.color||'#39291e',(stage?m.w*.54:1.6)*u,strain);
+      earOnSkin(i,m,ex,ey,p,chipped,a);
     }else {
       const pressure=clamp(a?.grip||0,0,1),exposed=clamp(a?.exposed??p,0,1);
       if(pressure||p)skinShift(i,rx,ry,0,-2*u*pressure,1-.16*pressure,1+.10*pressure);
@@ -445,7 +400,14 @@ export async function createActivityArt(kind,canvas,stage) {
         ctx.drawImage(background,0,0,photoW,photoH);ctx.restore();
       }
     }
-    for(let i=0;i<targets.length;i++)renderTarget(i,frame);
+    if(hair){
+      const view={width,height,zoom};
+      const root=i=>({x:targets[i].x*width,y:targets[i].y*height});
+      const active=frame.active?.index, released=frame.recentPop?.index;
+      if(targets[released] && released!==active)hair.skin(ctx,released,root(released),sizing,view,frame);
+      if(targets[active])hair.skin(ctx,active,root(active),sizing,view,frame);
+      for(let i=0;i<targets.length;i++)hair.strand(ctx,i,root(i),sizing,view,frame);
+    }else for(let i=0;i<targets.length;i++)renderTarget(i,frame);
     const tool=frame.tool;
     if(!tool)return;
     if(kind==='pimple') {
@@ -462,5 +424,5 @@ export async function createActivityArt(kind,canvas,stage) {
     }else drawActivityTool(ctx,tool,kind);
   }
   resize();
-  return {get targets(){resize();return targets;}, getGripPoint, draw};
+  return {get targets(){resize();return targets;}, getGripPoint, hitDistance, draw};
 }

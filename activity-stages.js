@@ -1,4 +1,5 @@
 import { FACE_SPOTS } from './activity-face-spots.js';
+import { nailRimAt } from './activity-nail.js';
 
 const radians = degrees => degrees * Math.PI / 180;
 function mark(x, y, pullDegrees, w, h, material, resistance, extra = {}) {
@@ -25,17 +26,59 @@ function wax(position, width, height, rotation, resistance=1, offsetX=0, offsetY
   const [x,y,pull] = wall[position];
   return {x:x+offsetX,y:y+offsetY,pull,width,height,rotation,resistance,position};
 }
+// Earlier deposits keep their indices. New wall positions are appended so a
+// partially cleared older stage resumes with the same pieces already gone.
 const waxLevels = [
-  ['左壁の浮いた薄片', [wax('left',35,19,-68,.78)]],
-  ['底に付いた黄色い耳垢', [wax('floor',26,16,8,.80)]],
-  ['右壁に重なる薄片', [wax('rightHigh',31,19,54,.96),wax('rightHigh',31,14,38,1,.026,.044)]],
-  ['左壁に沿う湿った筋', [wax('leftHigh',41,12,-69,.90),wax('leftLow',28,12,-49,.96)]],
-  ['底のカーブに沿う薄片', [wax('floorLeft',29,14,23,1),wax('floor',36,14,3,1.02),wax('floorRight',25,12,-25,1.06)]],
-  ['右壁に粘る耳垢', [wax('rightHigh',27,16,41,1.16),wax('right',39,18,78,1.25),wax('rightLow',29,19,-53,1.18)]],
-  ['崩れやすい層', [wax('leftHigh',26,14,-54,.86),wax('left',37,19,-74,.90),wax('leftLow',32,15,-54,.85),wax('leftLow',23,12,-35,.83,.026,.028)]],
-  ['上と下の湿った耳垢', [wax('roofLeft',29,17,-29,1.10),wax('roofRight',25,16,30,1.16),wax('floorLeft',27,18,30,1.12),wax('floorRight',36,20,-24,1.22)]],
-  ['両壁の厚い片と薄い片', [wax('leftHigh',31,11,-52,.88),wax('leftLow',39,24,-50,1.27),wax('rightHigh',34,21,59,1.20),wax('right',28,11,78,.86),wax('rightLow',34,13,-62,.91)]],
-  ['曲面に広がる耳垢', [wax('leftLow',36,21,-41,1.19),wax('floorLeft',35,21,28,1.23),wax('floor',40,20,0,1.30),wax('floorRight',36,21,-26,1.24),wax('rightLow',39,20,-56,1.28),wax('right',37,22,78,1.34)]]
+  ['浮いた縁と大きな薄片', [
+    wax('left',35,19,-68,.78), wax('rightHigh',37,22,46,.79),
+    wax('floor',60,34,4,.84), wax('roofLeft',32,23,-27,.77), wax('rightLow',33,18,-49,.79)
+  ]],
+  ['入口を囲む湿った耳垢', [
+    wax('floor',26,16,8,.80), wax('leftHigh',53,33,-49,.87), wax('right',37,24,70,.84),
+    wax('floorRight',33,23,-19,.86), wax('roofRight',30,23,25,.82)
+  ]],
+  ['右壁に重なる薄片', [
+    wax('rightHigh',31,19,54,.96), wax('rightHigh',31,14,38,1,.026,.044),
+    wax('left',63,36,-77,.98), wax('floorLeft',32,22,21,.93),
+    wax('floorRight',46,24,-31,.95), wax('roofLeft',37,19,-20,.91)
+  ]],
+  ['左壁に沿う湿ったかたまり', [
+    wax('leftHigh',41,12,-69,.90), wax('leftLow',28,12,-49,.96),
+    wax('floor',62,34,3,1.0), wax('rightLow',32,22,-59,.94),
+    wax('rightHigh',44,28,50,.94), wax('roofRight',33,21,23,.92)
+  ]],
+  ['底のカーブに沿う薄片', [
+    wax('floorLeft',29,14,23,1), wax('floor',36,14,3,1.02), wax('floorRight',25,12,-25,1.06),
+    wax('leftHigh',44,26,-59,.94), wax('leftLow',37,24,-39,.98),
+    wax('roofRight',65,39,27,1.05), wax('right',47,24,75,1.0)
+  ]],
+  ['右壁に粘る耳垢', [
+    wax('rightHigh',27,16,41,1.16), wax('right',39,18,78,1.25), wax('rightLow',29,19,-53,1.18),
+    wax('left',69,41,-73,1.20), wax('roofLeft',34,23,-17,1.13),
+    wax('floorLeft',44,26,21,1.17), wax('floorRight',36,24,-19,1.15)
+  ]],
+  ['崩れやすい層', [
+    wax('leftHigh',26,14,-54,.86), wax('left',37,19,-74,.90), wax('leftLow',32,15,-54,.85),
+    wax('leftLow',23,12,-35,.83,.026,.028), wax('rightHigh',65,32,49,1.01),
+    wax('rightLow',38,23,-42,.91), wax('floor',58,33,4,.97), wax('roofLeft',35,21,-25,.88)
+  ]],
+  ['上と下の湿った耳垢', [
+    wax('roofLeft',29,17,-29,1.10), wax('roofRight',25,16,30,1.16),
+    wax('floorLeft',27,18,30,1.12), wax('floorRight',36,20,-24,1.22),
+    wax('rightHigh',46,28,55,1.13), wax('rightLow',72,40,-58,1.24),
+    wax('left',42,27,-76,1.17), wax('leftLow',35,22,-51,1.14)
+  ]],
+  ['両壁の厚い片と薄い片', [
+    wax('leftHigh',31,11,-52,.88), wax('leftLow',39,24,-50,1.27), wax('rightHigh',34,21,59,1.20),
+    wax('right',28,11,78,.86), wax('rightLow',34,13,-62,.91), wax('roofLeft',61,38,-19,1.08),
+    wax('roofRight',35,22,29,.96), wax('floorLeft',76,41,25,1.15), wax('floorRight',38,23,-26,.97)
+  ]],
+  ['曲面に広がる耳垢', [
+    wax('leftLow',36,21,-41,1.19), wax('floorLeft',35,21,28,1.23), wax('floor',40,20,0,1.30),
+    wax('floorRight',36,21,-26,1.24), wax('rightLow',39,20,-56,1.28), wax('right',37,22,78,1.34),
+    wax('rightHigh',70,42,51,1.24), wax('roofLeft',42,28,-20,1.17),
+    wax('roofRight',38,24,26,1.20), wax('left',79,45,-72,1.28)
+  ]]
 ];
 const ear = waxLevels.map(([name, pieces], i) => {
   const material = i%2 ? 'wet' : 'dry';
@@ -44,15 +87,11 @@ const ear = waxLevels.map(([name, pieces], i) => {
   return stage('ear',i+1,name,'ear-canal',.5,targets,{wax:material});
 });
 
-// Free edge of the photographed nail, measured in source image coordinates.
-// Interpolate between points so displaced strands still come from underneath it.
-const nailEdge = [[.213,.589],[.29,.620],[.38,.632],[.48,.635],[.57,.631],[.665,.625],[.775,.604],[.80,.593]];
+// Position x is measured along the photographed free edge. Even the short
+// bits sit behind this line; their individual tips emerge on the skin side.
 function nailTarget(x, material, w, h, pull, resistance=1, extra={}) {
-  const right = nailEdge.findIndex(([u]) => u >= x);
-  const [x0,y0] = nailEdge[Math.max(0,right-1)], [x1,y1] = nailEdge[Math.max(0,right)];
-  const edgeY = y0+(y1-y0)*(x-x0)/(x1-x0 || 1);
-  const {offset=0,...attributes} = extra;
-  return mark(x,edgeY+offset,pull,w,h,material,resistance,attributes);
+  const outward = 90+(pull-90)*.52;
+  return mark(x,nailRimAt(x),outward,w,h,material,resistance,extra);
 }
 const nailLevels = [
   ['一本の黒い繊維', [nailTarget(.50,'straight',36,6,84,.78)]],
@@ -62,11 +101,15 @@ const nailLevels = [
   ['隅の皮片と糸くず', [nailTarget(.24,'sheet',22,15,121,1.05),nailTarget(.33,'fluff',20,15,110,.91),nailTarget(.69,'straight',28,7,67,.96)]],
   ['扇状に開いた繊維', [nailTarget(.325,'spread',31,12,143,1),nailTarget(.43,'spread',29,14,107,1.04),nailTarget(.56,'spread',32,12,75,1.06),nailTarget(.665,'spread',31,14,43,1.01)]],
   ['塊の下の汚れ', [nailTarget(.51,'fluff',37,24,83,1.12),nailTarget(.506,'grime',24,17,94,1.16,{coveredBy:0}),nailTarget(.32,'straight',27,7,111,1),nailTarget(.69,'crumb',13,9,65,1.02)]],
-  ['爪の横のささくれ', [nailTarget(.221,'hangnail',26,12,126,1.06,{offset:-.050}),nailTarget(.29,'fluff',24,15,108,.97),nailTarget(.43,'straight',26,6,103,1.02),nailTarget(.57,'fluff',26,17,74,1.04),nailTarget(.70,'straight',27,8,64,1.08)]],
+  ['爪の横のささくれ', [nailTarget(.221,'hangnail',26,12,126,1.06),nailTarget(.29,'fluff',24,15,108,.97),nailTarget(.43,'straight',26,6,103,1.02),nailTarget(.57,'fluff',26,17,74,1.04),nailTarget(.70,'straight',27,8,64,1.08)]],
   ['長い繊維の下の粒', [nailTarget(.48,'spread',53,8,14,1.18),nailTarget(.48,'crumb',12,9,92,.91,{coveredBy:0}),nailTarget(.55,'crumb',10,8,77,.93,{coveredBy:0}),nailTarget(.31,'fluff',22,14,112,.96),nailTarget(.67,'straight',30,7,64,1.04)]],
-  ['両隅から中央へ', [nailTarget(.235,'hangnail',23,13,125,1.13,{offset:-.037}),nailTarget(.305,'grime',25,18,108,1.15),nailTarget(.415,'spread',35,12,32,1.17),nailTarget(.53,'fluff',27,21,83,1.09),nailTarget(.63,'crumb',17,10,69,1.06),nailTarget(.73,'straight',36,7,55,1.14)]]
+  ['爪先いっぱいのほこり', [nailTarget(.235,'hangnail',23,13,125,1.13),nailTarget(.305,'grime',25,18,108,1.15),nailTarget(.415,'spread',35,12,32,1.17),nailTarget(.53,'fluff',27,21,83,1.09),nailTarget(.63,'crumb',17,10,69,1.06),nailTarget(.73,'straight',36,7,55,1.14)]]
 ];
-const nail = nailLevels.map(([name, targets],i) => stage('nail',i+1,name,'nail-base',.60,targets));
+// The exposed coverage rises from a single filament to an uninterrupted
+// packed rim. Per-piece regions clear separately and keep their original IDs.
+const rimCoverage = [0,.12,.20,.29,.39,.51,.65,.78,.89,1];
+const nail = nailLevels.map(([name, targets], i) =>
+  stage('nail',i+1,name,'nail-base',.60,targets,{rimCoverage:rimCoverage[i]}));
 
 const hairMaterial = {
   dark:          {shape:'straight',color:'#38291f',w:3.7,h:29,resistance:.83},

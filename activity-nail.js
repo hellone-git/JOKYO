@@ -1,0 +1,250 @@
+// Measured on the 768 × 1152 nail photograph, from left crease to right.
+// Drawing and touch clipping both use this piecewise-linear silhouette.
+const rimStart=.195, step=.02;
+const rimY=[.5833,.5972,.6068,.6120,.6181,.6233,.6250,.6302,.6293,.6311,.6337,
+  .6337,.6345,.6345,.6354,.6354,.6354,.6372,.6337,.6354,.6319,.6302,.6285,
+  .6302,.6250,.6215,.6181,.6146,.6094,.6024,.5964];
+const rimEnd=rimStart+step*(rimY.length-1);
+const cells={straight:0,spread:1,fluff:2,grime:3,crumb:3,hangnail:4,sheet:5};
+const clamp=(n,a,b)=>Math.max(a,Math.min(b,n));
+export function nailRimAt(x) {
+  const u=clamp((x-rimStart)/step,0,rimY.length-1), i=Math.floor(u);
+  return rimY[i]+(rimY[Math.min(i+1,rimY.length-1)]-rimY[i])*(u-i);
+}
+// The original one-piece collection remains independently resumable.
+export const legacyNailStage={id:0,focus:.60,rimCoverage:0,targets:[{
+  x:.616,y:nailRimAt(.616),w:22,h:9,shape:'straight',material:'straight',dirX:.25,dirY:Math.sqrt(1-.25*.25)
+}]};
+function randomStream(seed) {
+  return () => {
+    seed=(Math.imul(seed,1664525)+1013904223)>>>0;
+    return seed/4294967296;
+  };
+}
+
+function photoCell(ctx,atlas,cell,x,y,w,h,rotation=0) {
+  ctx.save();ctx.translate(x,y);ctx.rotate(rotation);
+  ctx.drawImage(atlas,(cell%3)*256,Math.floor(cell/3)*256,256,256,-w/2,-h/2,w,h);
+  ctx.restore();
+}
+
+// The same fixed-size tile moves out from under the nail. In local coordinates,
+// the root is at (0,0), positive y points out, and the tip ends at tipY.
+function specimen(atlas,m,level,index,spreadLeft,spreadRight,s,needMask=true) {
+  const rand=randomStream(level*683+index*431+742);
+  const coarse=m.shape==='grime'||m.shape==='crumb';
+  const depth=(m.w+.45*m.h+7)*s;
+  const tipY=(m.shape==='straight'?5.3:5.6+rand()*1.5)*s;
+  const left=Math.max(spreadLeft,.52*m.h*s+3*s), right=Math.max(spreadRight,.52*m.h*s+3*s);
+  const density=2;
+  const tile=document.createElement('canvas');
+  tile.width=Math.ceil((left+right+12*s)*density);
+  tile.height=Math.ceil((depth+tipY+5*s)*density);
+  const ctx=tile.getContext('2d',{willReadFrequently:true});
+  const ox=left+6*s, oy=depth+2*s;
+  ctx.scale(density,density);ctx.translate(ox,oy);
+  const order=level/10, width=(left+right);
+  if (spreadLeft+spreadRight>8*s) {
+    // Many little interlocked clumps form a low ridge. Each initial bit
+    // belongs to just one removable plug: its patch clears with the plug.
+    const count=Math.ceil(width/(4*s));
+    const colors=['#69594e','#776c61','#867a6e','#4f4943','#91877b','#625d55'];
+    const top=[], front=[], phase=rand()*Math.PI;
+    for(let j=0;j<=count;j++) {
+      const x=-spreadLeft+(spreadLeft+spreadRight)*j/count;
+      const wave=Math.sin(phase+6.8*j/count);
+      const tip=(1+order*order*1.6+rand()*(.7+2*order)+3.5*order*wave)*s;
+      front.push([x,tip]);
+      const edge=Math.abs(j/count-.5)*2;
+      top.push([x*(.87+rand()*.12),-depth*((.55+rand()*.37)*(1-edge*.60))]);
+    }
+    ctx.beginPath();ctx.moveTo(...front[0]);
+    for(const xy of front.slice(1))ctx.lineTo(...xy);
+    const far=top[top.length-1], near=top[0];
+    ctx.bezierCurveTo(spreadRight+2*s,-depth*.14,spreadRight*.78,-depth*.29,...far);
+    for(const xy of top.reverse())ctx.lineTo(...xy);
+    ctx.bezierCurveTo(near[0]-2*s,-depth*.31,-spreadLeft+3*s,-depth*.18,...front[0]);
+    ctx.closePath();
+    ctx.save();ctx.clip();
+    ctx.fillStyle='#706258';ctx.fillRect(-left,-depth,left+right,depth+tipY);
+    for(let j=0;j<count*2;j++) {
+      const x=-spreadLeft+rand()*(spreadLeft+spreadRight);
+      photoCell(ctx,atlas,rand()<.65?3:1,x,-depth*.24,depth*(.70+rand()*.6),15*s+depth*.45,rand()*2);
+    }
+    // Dust specks and stray cotton filaments break up the photographic edges.
+    for(let j=0;j<count*16;j++) {
+      const x=-spreadLeft+rand()*(spreadLeft+spreadRight), y=(-depth+rand()*(depth+tipY));
+      ctx.fillStyle=colors[j%colors.length];
+      ctx.fillRect(x,y,(.35+rand()*1.35)*s,(.4+rand())*s);
+    }
+    ctx.restore();
+    for(let j=0;j<count;j++) {
+      const x=front[j][0],y=Math.max(.6*s,front[j][1]);
+      // Wispy photographed fringes prevent broad deposits from acquiring
+      // the straight silhouette of a trimmed strip.
+      photoCell(ctx,atlas,rand()<.55?0:2,x,y-1.8*s,(2+rand()*7)*s,(2+rand()*4)*s,rand()*2);
+      ctx.strokeStyle=colors[j%colors.length];ctx.lineWidth=(.38+rand()*.45)*s;
+      ctx.beginPath();ctx.moveTo(x-2*s,y-3*s);
+      ctx.quadraticCurveTo(x+2*s,y-.5*s,x+(rand()-.5)*5*s,y+rand()*1.9*s);ctx.stroke();
+    }
+    // Loose, curved filaments along each flank become visible as the compacted
+    // wad clears the nail. Their roots and tips travel with that same wad.
+    for(const side of [-1,1]) {
+      const outer=side<0?spreadLeft:spreadRight;
+      for(let j=0;j<6;j++) {
+        const y=-depth*(.12+rand()*.49), x=side*outer*(.77+rand()*.12);
+        ctx.beginPath();ctx.moveTo(x-side*2*s,y+6*s);
+        ctx.bezierCurveTo(x+side*(5+rand()*5)*s,y+5*s,x+side*(2+rand()*6)*s,y-4*s,x+side*(rand()*6)*s,y-7*s);
+        ctx.lineWidth=(.35+rand()*.57)*s;ctx.strokeStyle=colors[j];ctx.stroke();
+      }
+    }
+  }
+  const bodyW=Math.max(4*s,m.h*s), bodyLength=depth+tipY*.63;
+  photoCell(ctx,atlas,cells[m.shape],0,(tipY-depth)*.5,
+    bodyLength,bodyW,Math.PI/2+(rand()-.5)*.08);
+  // A visible material-specific lip gives even a single protruding fibre a
+  // real pixel to grip. It is part of the tile, so it moves with the body.
+  const pale=m.shape==='sheet'||m.shape==='hangnail';
+  const strands=coarse?4:m.shape==='straight'?2:6;
+  for(let j=0;j<strands;j++) {
+    const x=j===0?0:(rand()-.5)*Math.min(14*s,bodyW*.65);
+    const end=j===0?tipY:tipY*(.35+rand()*.55);
+    ctx.beginPath();ctx.moveTo(x+(rand()-.5)*bodyW*.55,-depth*.65);
+    ctx.bezierCurveTo(x-2.3*s,-depth*.30,x+1.7*s,end-3*s,x,end);
+    ctx.strokeStyle=pale?(j%2?'#d7b798':'#97765c'):coarse?'#685548':
+      (j%3===0?'#403932':j%3===1?'#716458':'#998d80');
+    ctx.lineWidth=(pale?1.55:coarse?1.45:j===0?1.35:.70)*s;
+    ctx.lineCap='round';ctx.stroke();
+  }
+  return {tile,ox,oy,density,depth,tipY,
+    mask:needMask ? ctx.getImageData(0,0,tile.width,tile.height).data : null};
+}
+
+export function nailDrawerBounds(mark,profile) {
+  const depth=mark.w+.45*mark.h+7, half=Math.max(3,mark.h*.52+3);
+  const l=Math.max(profile.left,half),r=Math.max(profile.right,half);
+  return [l+r+12+Math.abs(mark.dirX)*(depth+8), depth*mark.dirY+(l+r)*Math.abs(profile.slope)+14];
+}
+const drawerTiles=new Map();
+export function drawNailDrawerPiece(ctx,piece,mark,atlas,w,h) {
+  const profile=piece.nailProfile;
+  const n=piece.level || 0;
+  const key=[n,piece.index,profile.left,profile.right].join('/');
+  if(!drawerTiles.has(key)) {
+    if(drawerTiles.size>=64)drawerTiles.delete(drawerTiles.keys().next().value);
+    drawerTiles.set(key,specimen(atlas,mark,n,piece.index,profile.left,profile.right,1,false));
+  }
+  const data=drawerTiles.get(key),slope=profile.slope||0;
+  const u0=-data.ox,v0=-data.oy,du=data.tile.width/data.density,dv=data.tile.height/data.density;
+  const centerX=u0+du/2+mark.dirX*(v0+dv/2);
+  const centerY=slope*(u0+du/2)+mark.dirY*(v0+dv/2);
+  const [boxW,boxH]=nailDrawerBounds(mark,profile);
+  ctx.save();ctx.scale(w/boxW,h/boxH);ctx.translate(-centerX,-centerY);
+  ctx.transform(1,slope,mark.dirX,mark.dirY,0,0);
+  ctx.drawImage(data.tile,u0,v0,du,dv);ctx.restore();
+}
+
+export function createNailField(canvas,stage,background,atlas,drawTool) {
+  const ctx=canvas.getContext('2d');
+  let width=0,height=0,dpr=0,scale=1,imageW=1,imageH=1,left=0,top=0,targets=[],pieces=[];
+  const order=stage.targets.map((m,i)=>({m,i})).filter(({m})=>m.coveredBy==null).sort((a,b)=>a.m.x-b.m.x);
+  function resize() {
+    const w=Math.max(1,canvas.clientWidth), h=Math.max(1,canvas.clientHeight);
+    const ratio=clamp(window.devicePixelRatio||1,1,2);
+    if(w===width&&h===height&&ratio===dpr)return;
+    width=w;height=h;dpr=ratio;
+    canvas.width=Math.round(w*dpr);canvas.height=Math.round(h*dpr);
+    const zoom=Math.min(Math.max(w/background.width,h/background.height),w/(background.width*.79),h/(background.height*.48));
+    imageW=background.width*zoom;imageH=background.height*zoom;
+    left=(w-imageW)/2;top=imageH>=h?clamp(h*.53-imageH*stage.focus,h-imageH,0):(h-imageH)/2;
+    scale=clamp(Math.min(w,h)/380,.72,1.65);
+    pieces=stage.targets.map((m,i)=>{
+      const rank=order.findIndex(item=>item.i===i);
+      const a=rank<=0?rimStart:(order[rank-1].m.x+m.x)/2;
+      const b=rank<0||rank===order.length-1?rimEnd:(m.x+order[rank+1].m.x)/2;
+      const coverage=rank<0?0:stage.rimCoverage;
+      const extend=coverage===1?1.2*scale:0;
+      const sx=Math.max(0,(m.x-a)*imageW*coverage+extend);
+      const ex=Math.max(0,(b-m.x)*imageW*coverage+extend);
+      const spec=specimen(atlas,m,stage.id,i,sx,ex,scale);
+      const slope=(nailRimAt(m.x+.005)-nailRimAt(m.x-.005))/.010*imageH/imageW;
+      const determinant=m.dirY-slope*m.dirX;
+      return {...spec,m,slope,determinant,profile:{left:sx/scale,right:ex/scale,slope},
+        rootX:left+m.x*imageW,rootY:top+nailRimAt(m.x)*imageH,
+        // Moving a tile by this distance leaves its very back clear of the rim.
+        travel:spec.depth+5*scale};
+    });
+    targets=pieces.map(p=>({x:p.rootX/w,y:p.rootY/h,dirX:p.m.dirX,dirY:p.m.dirY,contactRadius:5.5*scale}));
+  }
+  const rimScreenY=x=>top+nailRimAt((x-left)/imageW)*imageH;
+  function origin(p,progress) {
+    return {x:p.rootX+p.m.dirX*p.travel*progress,y:p.rootY+p.m.dirY*p.travel*progress};
+  }
+  function getGripPoint(i,progress=0) {
+    resize();const p=pieces[i],o=origin(p,progress);
+    return {x:(o.x+p.m.dirX*(p.tipY-.55*scale))/width,y:(o.y+p.m.dirY*(p.tipY-.55*scale))/height};
+  }
+  function localPixel(p,dx,dy) {
+    const u=(p.m.dirY*dx-p.m.dirX*dy)/p.determinant, v=(dy-p.slope*dx)/p.determinant;
+    const x=Math.floor((u+p.ox)*p.density), y=Math.floor((v+p.oy)*p.density);
+    return x<0||y<0||x>=p.tile.width||y>=p.tile.height?0:p.mask[4*(y*p.tile.width+x)+3];
+  }
+  function hitDistance(i,tool,progress=0) {
+    resize();const p=pieces[i],o=origin(p,progress),tol=targets[i].contactRadius;
+    // Clip the hit map with the identical silhouette used to draw the photo.
+    // Search the actual cutout rather than assuming an opaque rectangle.
+    let d=Infinity;
+    const sample=Math.min(.9,scale),steps=Math.ceil(tol/sample);
+    for(let j=-steps;j<=steps;j++)for(let k=-steps;k<=steps;k++) {
+      const dx=j*sample,dy=k*sample,sq=dx*dx+dy*dy;
+      if(sq>=d||sq>tol*tol)continue;
+      const x=tool.x+dx,y=tool.y+dy;
+      if(y<rimScreenY(x)||localPixel(p,x-o.x,y-o.y)<52)continue;
+      d=sq;
+    }
+    if(!Number.isFinite(d))return Infinity;
+    const tip=getGripPoint(i,progress);
+    return .90*Math.sqrt(d)/tol+.09*Math.min(1,Math.hypot(tool.x-tip.x*width,tool.y-tip.y*height)/(3*tol));
+  }
+  function drawBackground() {
+    // Mirror the peripheral photograph if fitting the entire rim leaves a margin.
+    for(let row=Math.floor(-top/imageH);row<Math.ceil((height-top)/imageH);row++)
+      for(let col=Math.floor(-left/imageW);col<Math.ceil((width-left)/imageW);col++){
+        const flipX=Math.abs(col)%2,flipY=Math.abs(row)%2;
+        ctx.save();ctx.translate(left+(col+flipX)*imageW,top+(row+flipY)*imageH);
+        ctx.scale(flipX?-1:1,flipY?-1:1);
+        ctx.drawImage(background,0,0,imageW,imageH);ctx.restore();
+      }
+  }
+  function clipSkin() {
+    ctx.beginPath();ctx.moveTo(0,rimScreenY(0));
+    rimY.forEach((y,i)=>ctx.lineTo(left+(rimStart+i*step)*imageW,top+y*imageH));
+    ctx.lineTo(width,rimScreenY(width));ctx.lineTo(width,height);ctx.lineTo(0,height);ctx.closePath();ctx.clip();
+  }
+  function draw(frame={}) {
+    resize();ctx.setTransform(dpr,0,0,dpr,0,0);drawBackground();
+    const paint=(p,i)=>{
+      const active=frame.active?.index===i?frame.active:null;
+      if(frame.collected?.[i]&&!active?.detached)return;
+      if(p.m.coveredBy!=null&&!frame.collected?.[p.m.coveredBy])return;
+      const o=origin(p,frame.progress?.[i]||0);
+      if(active&&frame.tool&&Number.isFinite(active.startX)&&Number.isFinite(active.base)) {
+        // Preserve the point of contact when the jaws close off-center on a wide plug.
+        const atGrip=origin(p,active.base);
+        o.x=atGrip.x+frame.tool.x-active.startX*width;
+        o.y=atGrip.y+frame.tool.y-active.startY*height;
+      }
+      ctx.save();if(!active?.detached)clipSkin();
+      ctx.transform(1,p.slope,p.m.dirX,p.m.dirY,o.x,o.y);
+      ctx.drawImage(p.tile,-p.ox,-p.oy,p.tile.width/p.density,p.tile.height/p.density);
+      ctx.restore();
+    };
+    for(let i=0;i<pieces.length;i++)if(i!==frame.active?.index)paint(pieces[i],i);
+    if(frame.active)paint(pieces[frame.active.index],frame.active.index);
+    if(frame.tool)drawTool(ctx,frame.tool,'nail');
+  }
+  resize();
+  return {get targets(){resize();return targets;},getGripPoint,hitDistance,
+    specimenProfile(i){resize();return {...pieces[i].profile};},
+    pullDistance(i){resize();return pieces[i].travel;},draw};
+}
