@@ -459,7 +459,7 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
   const detailed=!saved || saved.detailed===true;
   let skinSurfaces=null, hanging=null, motionPendingSave=false;
   const falling=[];
-  let pose=null,holding=false,caught=false,slipGate=false;
+  let pose=null,holding=false,caught=false,jawsClosed=false;
   let pair=null, merged=null;
   let resizeDx=0,resizeDy=0;
   function aligned(p){
@@ -517,6 +517,7 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
     return contact?{...pose,...project(contact.u,contact.v)}:pose;
   }
   function parkTool(){
+    jawsClosed=false;
     if(!pose || pose.atRest)return;
     // Only the two jaws open. The world, the tip, and the shaft orientation
     // remain where the user left them. A second touch can pick it up again.
@@ -636,14 +637,12 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
     if(had&&sheet)sheet.release();
     if(hanging&&animate)dropHeld();
     hanging=null;
-    holding=false;slipGate=false;
+    holding=false;
     if(save && (had||freed||motionPendingSave)){commit(freed?[freed]:[]);motionPendingSave=false;}
     frameSoon();
   }
   function take(p) {
-    if(!sheet||sheet.done||slipGate)return false;
     const uv=world(p),r=patchRect();
-    if(p.grip<.80) return false;
     // A subpixel allowance keeps the visible antialiased rim pickable without
     // claiming a distant piece of material or changing where the jaw is drawn.
     holding=sheet.grab(uv.u,uv.v,.35/Math.max(r.w,r.h));
@@ -651,15 +650,18 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
   }
   function act(p) {
     const previous=pose;
+    const closed=p.spacing<=CLOSED_SPACING+1e-6;
+    const justClosed=closed&&!jawsClosed;
+    jawsClosed=closed;
     pose=p;
     if(hanging) {
       if(p.grip<.58)release(!demo);
       frameSoon();return;
     }
     if(!sheet||sheet.done){frameSoon();return;}
-    if(slipGate && p.grip<.55)slipGate=false;
     if(!holding) {
-      take(p);frameSoon();return;
+      if(justClosed)take(p);
+      frameSoon();return;
     }
     const r=patchRect(),target=world(p);
     const dx=p.x-previous.x,dy=p.y-previous.y;
@@ -685,8 +687,6 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
     }
     if(!sheet.held||sheet.done){
       holding=false;caught=false;
-      // An already-open pair can close again on its very next input sample.
-      slipGate=p.grip>=.58;
     }
     if(!demo && (result.fragments?.length||!holding||((dx||dy)&&performance.now()-lastCommit>=100)))commit(released);
     frameSoon();
