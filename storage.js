@@ -120,7 +120,7 @@ async function applyOperation(tx, op) {
     tx.put('stages', op.stageId, {
       id:op.stageId, run:op.run, rev:op.to, snapshot:op.snapshot, claimed:[...claimed]
     });
-    if (op.type === 'start') tx.put('meta', 'last', {key:'last', value:op.stageId});
+    if (op.type === 'start' && typeof op.stageId === 'number') tx.put('meta', 'last', {key:'last', value:op.stageId});
     return;
   }
   if (op.type === 'drawer') {
@@ -307,7 +307,21 @@ export async function openStore({onError, onConflict} = {}) {
     const settled = {...current};
     delete settled.pendingChip;
     settled.heldWhenSaved = false;
-    settled.done = Array.isArray(settled.bonds) && settled.bonds.every(bond => bond < 0);
+    if (typeof stageId === 'string' && Array.isArray(current.collected)) {
+      const {kind, index, variant} = pendingChip.fragment;
+      // A sheared ear flake still has an attached, playable remainder.
+      if (kind !== 'ear' || variant !== 'chip') {
+        settled.collected = [...current.collected];
+        settled.collected[index] = true;
+        if (Array.isArray(current.progress)) {
+          settled.progress = [...current.progress];
+          settled.progress[index] = 1;
+        }
+      }
+      settled.done = settled.collected.every(Boolean);
+    } else {
+      settled.done = Array.isArray(settled.bonds) && settled.bonds.every(bond => bond < 0);
+    }
     return savePlay(stageId, settled, [pendingChip.fragment]);
   }
   let recovered = false;
@@ -326,7 +340,7 @@ export async function openStore({onError, onConflict} = {}) {
       knownClaims.set(stageId, new Set());
       state.runs[stageId] = runId;
       state.plays[stageId] = data;
-      state.lastStage = stageId;
+      if (typeof stageId === 'number') state.lastStage = stageId;
       enqueue({type:'start', stageId, expectedRun, from, to:from+1, run:runId, snapshot:data});
       return runId;
     },
@@ -334,8 +348,10 @@ export async function openStore({onError, onConflict} = {}) {
       settlePending(stageId);
       const run = state.runs[stageId];
       if (!run) return null;
-      state.lastStage = stageId;
-      enqueue({type:'meta', key:'last', value:stageId});
+      if (typeof stageId === 'number') {
+        state.lastStage = stageId;
+        enqueue({type:'meta', key:'last', value:stageId});
+      }
       return run;
     },
     savePlay,

@@ -1,9 +1,15 @@
 import { STAGES } from './stages.js';
 import { detailedCrust, crustDepthPx, drawCrustStack, prepareCrustRelief } from './crust-relief.js';
+import { drawActivityPiece } from './activity-art.js';
 
 const stageById = new Map(STAGES.map(stage => [stage.id, stage]));
 const zoomLevels = [0.5, 0.75, 1, 1.5, 2, 3, 4];
 const textureCache = new Map();
+// Physical display bounds in tray coordinates. The grab margin stays in screen
+// pixels so slender fibres and individual hairs remain usable at every zoom.
+const specimenSizes = new Map([
+  ['ear', [36, 25]], ['nail', [36, 18]], ['hair', [9, 38]], ['pimple', [12, 17]]
+]);
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 const binIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6.5h18M9 6V4h6v2m-9 1 1.1 13a1.6 1.6 0 0 0 1.6 1.5h6.6A1.6 1.6 0 0 0 17 20l1-13M10 10v7m4-7v7"/></svg>';
 const shuffleIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h2c5 0 7 12 12 12h3m-3-3 3 3-3 3M3 18h2c2 0 3.4-1.6 5-4m3-5c1.5-2 2.7-3 4-3h3m-3-3 3 3-3 3"/></svg>';
@@ -210,9 +216,14 @@ export function mountDrawer(container, { pieces = [], leftHanded=false, onUpdate
     if (!g) return;
     const x = (p.x - panX) * zoom, y = (p.y - panY) * zoom, r = g.radius * zoom + 12;
     if (x + r < 0 || x - r > width || y + r < 0 || y - r > height) return;
+    ctx.save(); ctx.translate(x, y); ctx.rotate(p.rotation); ctx.scale(zoom,zoom);
+    if (g.specimen) {
+      drawActivityPiece(ctx, p, g.w, g.h);
+      ctx.restore();
+      return;
+    }
     const source = images.get(Number(p.stageId));
     const sprite = source && p.detailed ? detailedCrust(source,Number(p.stageId)) : source;
-    ctx.save(); ctx.translate(x, y); ctx.rotate(p.rotation); ctx.scale(zoom,zoom);
     if (sprite) {
       const chip = chipBitmap(p,g,sprite);
       drawCrustStack(ctx, chip.bitmap, chip.relief, chip.bounds, chip.depth);
@@ -260,8 +271,16 @@ export function mountDrawer(container, { pieces = [], leftHanded=false, onUpdate
       const dx = w.x - p.x, dy = w.y - p.y, d = Math.hypot(dx,dy);
       if (d > g.radius + 13/zoom) continue;
       const cos = Math.cos(p.rotation), sin = Math.sin(p.rotation);
-      const u = (dx * cos + dy * sin) / g.w + g.uc;
-      const v = (dy * cos - dx * sin) / g.h + g.vc;
+      const localX = dx * cos + dy * sin, localY = dy * cos - dx * sin;
+      if (g.specimen) {
+        const gap = Math.hypot(Math.max(0, Math.abs(localX) - g.w / 2),
+                               Math.max(0, Math.abs(localY) - g.h / 2));
+        if (gap === 0) return p;
+        if (gap * zoom <= 13 && gap < nearest) { near = p; nearest = gap; }
+        continue;
+      }
+      const u = localX / g.w + g.uc;
+      const v = localY / g.h + g.vc;
       ctx.save(); ctx.setTransform(1,0,0,1,0,0);
       const inside = ctx.isPointInPath(g.path,u,v); ctx.restore();
       if (inside) return p;
@@ -435,6 +454,12 @@ export function mountDrawer(container, { pieces = [], leftHanded=false, onUpdate
   function load() {
     const needed = new Set();
     for (const p of collection) {
+      const size = specimenSizes.get(p.kind);
+      if (size) {
+        const [w, h] = size;
+        shapeById.set(p.id, {specimen:true, w, h, radius:Math.hypot(w, h) / 2});
+        continue;
+      }
       const stage = stageById.get(Number(p.stageId));
       if (stage) { shapeById.set(p.id, geometry(p,stage)); needed.add(stage); }
     }
