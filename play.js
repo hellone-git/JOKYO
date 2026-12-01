@@ -516,7 +516,10 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
     canvas.width=Math.round(viewW*dpr);canvas.height=Math.round(viewH*dpr);
     for(const p of points.values()){p.x+=dx;p.y+=dy;}
     if(uv)pose={...project(uv.u,uv.v),grip:1};
-    if(pinch && pose){pinch.mid=midpoint();pinch.anchor={...pose};}
+    if(pinch?.weight!==undefined && pose){
+      const contact=pairPoint(pinch.weight);
+      pinch.offset={x:pose.x-contact.x,y:pose.y-contact.y};
+    }
     stroke=null;
     frameSoon();
   }
@@ -617,9 +620,10 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
     if(previous.x===p.x && previous.y===p.y)return;
     const r=patchRect(),target=world(p);
     const dx=p.x-previous.x,dy=p.y-previous.y;
-    const grasp=sheet.held,pinch=sheet.contact;
+    const grasp=sheet.held,materialContact=sheet.contact;
     const startAngle=grasp?graspAngle(grasp.face,r):0;
-    const result=sheet.move(target.u,target.v,1,{du:dx/r.w,dv:dy/r.h,width:r.w,height:r.h});
+    const result=sheet.move(target.u,target.v,1,{du:dx/r.w,dv:dy/r.h,width:r.w,height:r.h,
+      directPinch:pinch?.weight!==undefined});
     if(sheet.held && !sheet.done)pullBuzz();else stopBuzz();
     const finalDetach=!demo&&!completeCalled&&sheet.done&&result.fragments.length>0;
     const released=[];
@@ -632,7 +636,7 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
           startAngle:transfer?.startAngle??startAngle,startVelocity:transfer?.startVelocity||0};
       }else{
         released.push(fragment);
-        dropTorn(fragment,f.drape,r,p,pinch);
+        dropTorn(fragment,f.drape,r,p,materialContact);
       }
     }
     if(!sheet.held||sheet.done){
@@ -645,22 +649,43 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
     const rect=canvas.getBoundingClientRect();
     return {x:e.clientX-rect.left,y:e.clientY-rect.top};
   }
-  function midpoint(){
+  function pairPoint(weight){
     const [a,b]=points.values();
-    return {x:(a.x+b.x)/2,y:(a.y+b.y)/2};
+    return {x:mix(a.x,b.x,weight),y:mix(a.y,b.y,weight)};
   }
   function samplePair(){
     if(!pinch || points.size!==2)return;
-    const [a,b]=points.values(),span=Math.hypot(a.x-b.x,a.y-b.y),mid=midpoint();
-    if(!pinch.anchor){
+    const [a,b]=points.values(),span=Math.hypot(a.x-b.x,a.y-b.y);
+    if(pinch.weight===undefined){
       pinch.widest=Math.max(pinch.widest,span);
       if(span<=96 && (span<=38 || pinch.widest-span>=5)){
-        if(take(a)||take(mid)||take(b)){pinch.anchor={...pose};pinch.mid=mid;pinch.closedSpan=span;}
+        for(const weight of [0,.5,1]){
+          if(!take(pairPoint(weight)))continue;
+          // Keep the material at the finger (or midpoint) that actually caught it.
+          pinch.weight=weight;
+          pinch.offset={x:0,y:0};
+          pinch.releaseSpan=Math.max(100,span+56);
+          break;
+        }
       }
       return;
     }
-    if(span>pinch.closedSpan+34){release(true);pinch.anchor=null;pinch.widest=span;return;}
-    pull({x:pinch.anchor.x+mid.x-pinch.mid.x,y:pinch.anchor.y+mid.y-pinch.mid.y});
+    // The two pointer positions can arrive in different display frames during a drag.
+    if(span>=pinch.releaseSpan){
+      const now=performance.now();
+      pinch.openSince??=now;
+      if(now-pinch.openSince>=120){
+        release(true);
+        pinch={widest:span};
+        return;
+      }
+      pendingTouch=true;
+      frameSoon();
+    }else{
+      delete pinch.openSince;
+    }
+    const contact=pairPoint(pinch.weight);
+    pull({x:contact.x+pinch.offset.x,y:contact.y+pinch.offset.y});
   }
   function startStroke(p){
     const r=patchRect(),uv=world(p),edge=sheet.edgeAt(uv.u,uv.v,r.w,r.h);
@@ -723,7 +748,7 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
     if(!points.has(e.pointerId))return;
     const normal=e.type==='pointerup';
     if(normal && Number.isFinite(e.clientX)&&Number.isFinite(e.clientY))pointerMove(e);
-    if(pinch && pendingTouch)samplePair();
+    if(normal && pinch && pendingTouch)samplePair();
     pendingTouch=false;points.delete(e.pointerId);stroke=null;pinch=null;mouse=false;
     release(true,normal);
     if(normal && points.size===1 && !sheet.done)startStroke(points.values().next().value);

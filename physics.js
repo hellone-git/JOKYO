@@ -218,7 +218,7 @@ export class PeelSheet {
       const t=this.triangles[f];
       if(t.plate===plate && t.active && t.bond>0 && h.peelReach[f]<=reach+.64/Math.max(this.width,this.height))local.push(f);
     }
-    return local.length>1?local:null;
+    return local.length>1 && local.length<h.attachedCount?local:null;
   }
 
   get done() { return !this.remaining; }
@@ -407,7 +407,9 @@ export class PeelSheet {
     if(!continuing)lift.count++;
     const {faces}=this._component(lift.face,true);
     const bonded=faces.filter(id=>this.triangles[id].bond>0);
-    const batch=continuing ? Math.min(bonded.length,Math.ceil(faces.length*.12)) :
+    // A continuing nail stroke exposes the last attachment; the next lifts it.
+    const swipeLimit=bonded.length>1?bonded.length-1:bonded.length;
+    const batch=continuing ? Math.min(swipeLimit,Math.ceil(faces.length*.12)) :
       Math.min(Math.max(0,bonded.length-1),Math.max(1,Math.min(18,Math.ceil(faces.length*.018))));
     for(const id of bonded.slice(0,batch)){this.triangles[id].bond=0;lift.faces.push(id);}
     if(continuing && batch===bonded.length){
@@ -530,7 +532,7 @@ export class PeelSheet {
     if(h.attachedCount!==1)return resistance;
     // A final tether takes a deliberate, finite amount of pull work. A tiny
     // remnant has a much narrower force-transmitting front than a whole flap.
-    return clamp(resistance,.061*h.frontWork,.092*h.frontWork);
+    return 1.2*clamp(resistance,.061*h.frontWork,.092*h.frontWork);
   }
 
   _tautSupport(h,face,dx,dy) {
@@ -837,7 +839,7 @@ export class PeelSheet {
     return freed;
   }
 
-  _followGrip(h,u,v,grip,step){
+  _followGrip(h,u,v,grip,yieldBonds=true){
     const jaw=this.triangles[h.face].i;
     let x=0,y=0,z=0;
     for(let k=0;k<3;k++){
@@ -892,6 +894,7 @@ export class PeelSheet {
         this._stepVertex(n,n.returnX-n.x,n.returnY-n.y,n.returnZ-n.z);
       }
     }
+    if(!yieldBonds)return 0;
     const cell=1/Math.max(this.width,this.height),travel=Math.hypot(h.frontX,h.frontY);
     const px=h.frontX/(travel||1),py=h.frontY/(travel||1);
     const inward=h.inX*px+h.inY*py>.23;
@@ -1088,9 +1091,9 @@ export class PeelSheet {
     const workX=transport?.du??mx,workY=transport?.dv??my;
     if(!Number.isFinite(workX+workY))return out;
     const travel=Math.hypot(workX,workY),tipTravel=Math.hypot(mx,my);
-    // An instantaneous jump exceeding the sheet's available span loses the
-    // grip instead of peeling a distant patch or leaving the tool stuck.
-    if(tipTravel>Math.max(.9,14/Math.max(this.width,this.height))){
+    // A captured pair may cross a small specimen in one display frame.
+    // Its tracked contact remains valid; sampled work below is still bounded.
+    if(!transport?.directPinch && tipTravel>Math.max(.9,14/Math.max(this.width,this.height))){
       out.slip=1;this.release();return out;
     }
     out.slip=h.slip;
@@ -1136,15 +1139,20 @@ export class PeelSheet {
       const energy=sampledStep*h.frontWork*stick*traction*(1-.57*shear)/this.stiffness;
       const front=Math.hypot(h.frontX,h.frontY);
       const resistance=this._resistFront(h,dx,dy,front,sampledStep,traction*stick,energy,transport);
-      if(resistance.held)continue;
-      let freed=resistance.freed+this._peelBonds(h,energy*resistance.left,dx,dy,front);
       const goalU=fromU+mx*(k+1)/parts,goalV=fromV+my*(k+1)/parts;
+      if(resistance.held){
+        // A firm skin bond arrests the peel front. The lifted flap still
+        // bends with the fingertips without spending that bond's work twice.
+        if(transport?.directPinch)this._followGrip(h,goalU,goalV,grip,false);
+        continue;
+      }
+      let freed=resistance.freed+this._peelBonds(h,energy*resistance.left,dx,dy,front);
       h.driftX+=(goalU-h.goalU)*(1-h.slip*.8);h.driftY+=(goalV-h.goalV)*(1-h.slip*.8);
       h.goalU=goalU;h.goalV=goalV;
       const overloaded=this._overloaded(h,dx,dy,grip,sampledStep*resistance.left);
       if(freed)this._syncAnchors();
       this._deform(h,grip);
-      freed+=this._followGrip(h,goalU,goalV,grip,sampledStep);
+      freed+=this._followGrip(h,goalU,goalV,grip);
       out.advance+=freed/this.total;
       let fragment;
       if(!h.attachedCount)fragment=this._collect(h.faces);
