@@ -55,10 +55,10 @@ function drawPads(ctx,photos,pads,scale,width) {
   });
 }
 
-function drawCore(ctx,x,y,w,h,angle,seed) {
+function drawCore(ctx,x,y,w,h,seed) {
   ctx.save();
-  ctx.translate(x,y); ctx.rotate(angle);
-  ctx.scale(w,h);
+  ctx.translate(x,y); ctx.rotate(-.19);
+  ctx.scale(w,h); ctx.translate(0,-.43);
   const ivory = ctx.createLinearGradient(-.38,-.36,.38,.45);
   ivory.addColorStop(0,'#fdf2d9'); ivory.addColorStop(.32,'#e7d8af');
   ivory.addColorStop(.72,'#c6b48c'); ivory.addColorStop(1,'#8b775d');
@@ -149,30 +149,26 @@ export async function createPimpleArt(canvas,stage) {
     const tool=frame.tool, pads=tool?.padTips;
     const active=frame.active, id=focus;
     const s=camera.scale;
-    let exposed=0, coreX,coreY,coreWidth,coreHeight,coreAngle;
+    let core=null;
     for(let i=0;i<targets.length;i++) {
       const point=targets[i], x=point.x*w,y=point.y*h;
       if (x < -30*s || x > w+30*s || y < -30*s || y > h+30*s) continue;
       const a=active?.index===i ? active : null;
-      const detached=!!a?.detached;
-      if (frame.collected?.[i] || detached) drawPore(x,y,s);
-      else drawBump(i,x,y,s,id===i ? clamp(a?.grip||0,0,1) : 0);
-      if (i!==id || (frame.collected?.[i] && !detached)) continue;
-      exposed=detached?1:clamp(a?.exposed ?? (frame.progress?.[i]||0)/.64,0,1);
-      if (!exposed) continue;
-      const span=Math.min(w,h)/380;
-      const drift=clamp(span,.7,1.4);
-      const tipX=(detached ? tool?.x : a?.coreX) ?? x;
-      const tipY=(detached ? tool?.y : a?.coreY) ?? y;
-      const lift=clamp((frame.progress?.[i]||0)-.64,0,.36)/.36;
-      coreWidth=(4+exposed*7)*drift; coreHeight=(4+exposed*15)*drift;
-      coreAngle=-.19;
-      coreX=detached?tipX:x+(tipX-x)*lift;
-      coreY=detached?tipY-2*drift:y+(tipY-y)*lift-(1-lift)*coreHeight*.34;
+      if (frame.collected?.[i] || a?.detached) {
+        drawPore(x,y,s);
+        continue;
+      }
+      drawBump(i,x,y,s,id===i ? clamp(a?.grip||0,0,1) : 0);
+      if(i!==id)continue;
+      const exposed=clamp(a?.exposed ?? (frame.progress?.[i]||0)/.64,0,1);
+      if(exposed>.01) {
+        const scale=clamp(Math.min(w,h)/380,.7,1.4);
+        core={x,y,w:(3+exposed*8)*scale,h:(2+exposed*17)*scale};
+      }
     }
     if (id===null) return;
     if (pads?.length===2) drawPads(ctx,[thumb,indexPhoto],pads,clamp(Math.min(w,h)/420,.65,1.32),w);
-    if (exposed>.01) drawCore(ctx,coreX,coreY,coreWidth,coreHeight,coreAngle,id+stage.id);
+    if(core)drawCore(ctx,core.x,core.y,core.w,core.h,id+stage.id);
   }
   layout();
   return {

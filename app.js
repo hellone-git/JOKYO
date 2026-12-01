@@ -9,7 +9,7 @@ const activities = [
   {kind:'ear', name:'耳垢', method:'ピンセット', instruction:'耳垢をつまみ、壁から離す向きに引き続けると、縁から少しずつ剥がれます。', complete:'耳垢を取り終えました'},
   {kind:'nail', name:'爪の間のゴミ', method:'ピンセット', instruction:'爪の下に透けて見えるゴミは、爪先から出ている部分をつまんで引き出します。', complete:'爪の間のゴミが取れました'},
   {kind:'hair', name:'生えかけの毛', method:'毛抜き', instruction:'短い毛を一本ずつつまみ、生えている向きに引き抜きます。', complete:'毛をすべて抜きました'},
-  {kind:'pimple', name:'白ニキビ', method:'指', instruction:'画面の好きな位置に2本指を置きます。それぞれの指を動かして画面の指先で白ニキビを挟み、芯が出たら一緒にずらします。', complete:'白い芯を取り終えました'}
+  {kind:'pimple', name:'白ニキビ', method:'指', instruction:'画面の好きな位置に2本指を置き、画面の指先で白ニキビを左右から押します。芯がある程度出ると自動で取れます。', complete:'白い芯を取り終えました'}
 ];
 
 const app = document.querySelector('#app');

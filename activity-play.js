@@ -9,7 +9,9 @@ const distance=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
 const midpoint=(a,b)=>({x:(a.x+b.x)/2,y:(a.y+b.y)/2});
 const plus=(a,dx,dy)=>({x:a.x+dx,y:a.y+dy});
 
+// Keep v27's stored scale: the first 64% represented expression of the core.
 const PRESS_PHASE = .64;
+const WHITEHEAD_READY = PRESS_PHASE * .62;
 const idleCue = {
   ear: '耳垢にピンセットの先を合わせ、持ち手の2本指を寄せてください。',
   nail: '2本指で持ち手を動かし、ピンセットの先で爪の端のゴミを挟んでください。',
@@ -20,7 +22,7 @@ const mouseCue = {
   ear: '耳垢を押したまま、壁から浮かせる向きに引いてください。',
   nail: '爪の端のゴミを押したまま、爪先の外へ引いてください。',
   hair: '毛を押したまま、生えている向きに引いてください。',
-  pimple: '白いふくらみを長押しし、芯が出たらドラッグしてください。'
+  pimple: '白いふくらみを長押しすると、芯が出て取れます。'
 };
 const materialName = {ear:'薄片', nail:'繊維', hair:'毛', pimple:'芯'};
 
@@ -34,7 +36,7 @@ function drawGuide(canvas, tool, direction, phase, mouse) {
   const {width,height}=canvas.getBoundingClientRect();
   if (!width || !height) return;
   const ctx=canvas.getContext('2d'), close=clamp((phase-.1)/.31), slide=clamp((phase-.52)/.30);
-  const away=Math.min(35,width*.09)*slide, target=tool.center;
+  const away=tool.kind==='pimple'?0:Math.min(35,width*.09)*slide, target=tool.center;
   const dots=mouse?[{x:tool.x,y:tool.y}]:tool.handles;
   ctx.save();ctx.setTransform(canvas.width/width,0,0,canvas.height/height,0,0);
   ctx.globalAlpha=clamp(Math.min(phase/.1,(1-phase)/.13))*.83;
@@ -224,12 +226,10 @@ export async function startActivity({
     if(p.mouse) {
       if(kind!=='pimple')tool=aimMouse(p,true);
       else if(mousePress) {
-        const dx=p.x-mousePress.x,dy=p.y-mousePress.y,travel=Math.hypot(dx,dy);
+        const travel=Math.hypot(p.x-mousePress.x,p.y-mousePress.y);
         const closure=clamp(Math.max((now-mousePress.at)/465,travel/32));
-
         const start=mousePress.pads,mid=midpoint(...start);
-        const shift=active?.pressed && mousePress.liftAt ? {x:p.x-mousePress.liftAt.x,y:p.y-mousePress.liftAt.y} : {x:0,y:0};
-        tool=positionPads(start.map(v=>plus(mid,(v.x-mid.x)*(1-closure*.96)+shift.x,(v.y-mid.y)*(1-closure*.96)+shift.y)),base);
+        tool=positionPads(start.map(v=>plus(mid,(v.x-mid.x)*(1-closure*.96),(v.y-mid.y)*(1-closure*.96))),base);
       }
       return;
     }
@@ -308,55 +308,40 @@ export async function startActivity({
     say(brokenEdge ? '薄い縁が欠けました。指を離すと、残りをつまみ直せます。'
       : label(index)+'が取れました。指を離すと引き出しに入ります。');
   }
-  function begin(index,now) {
+  function begin(index) {
     const start={x:tool.x,y:tool.y};
     const t=art.targets[index], anchor=gripPoint(index);
-    active={index,point:{...start},start,base:progress[index],pressed:progress[index]>=PRESS_PHASE,
+    active={index,point:{...start},start,base:progress[index],
       gripOffset:{x:start.x-anchor.x,y:start.y-anchor.y},tension:0,
-      liftStart:{...start},liftBase:Math.max(progress[index],PRESS_PHASE),detached:false,
+      detached:false,
       variant:kind==='ear' && chipped[index]?'remainder':undefined};
     fx('catch',kind==='hair'?0:5);
-    if(kind==='pimple'){
-      active.coreGrip={...start};
-      active.regrip=false;
-      if(mousePress && active.pressed)mousePress.liftAt={x:mousePress.x,y:mousePress.y};
-    }
-    if(kind==='pimple')say(active.pressed?'芯を挟んだまま、少しずらしてください。':'指を寄せると、白い芯が出てきます。');
+    if(kind==='pimple')say('指を寄せると、白い芯が出てきます。');
     else say(label(index)+'をつまみました。'+directionWord(t.dirX,t.dirY)+'へ引いてください。');
   }
+  function collectWhitehead(index) {
+    collected[index]=true;
+    progress[index]=1;
+    const fragment={id:'pimple-'+index,kind,index};
+    if(stage){fragment.level=stage.id;fragment.material=material(index);}
+    return fragment;
+  }
   function squeeze(closing) {
-    const g=active, touchPress=pressContact(g.index);
-    g.padPressure=(mousePress || contacts.size===2) ? (touchPress ?? 0) : 0;
-    if(!g.pressed){
-      if(touchPress===null || !closing || (!mousePress && contacts.size<2))return;
-      const resistance=clamp(stage?.targets[g.index]?.resistance || 1,.55,1.8);
-      const pressure=clamp(touchPress**resistance);
-      markProgress(g.index,PRESS_PHASE*pressure);
-      if(progress[g.index]<PRESS_PHASE)return;
-      g.pressed=true;
-      g.liftStart={...g.point};
-      if(mousePress){
-        const cursor=samples()[0], dx=cursor.x-mousePress.x,dy=cursor.y-mousePress.y;
-        const spent=Math.min(1,32/(Math.hypot(dx,dy)||1));
-        mousePress.liftAt={x:mousePress.x+dx*spent,y:mousePress.y+dy*spent};
-      }
-      fx('drag',6);
-      say('芯が出ました。挟んだまま、少しずらしてください。');
-    }
-    // A missing contact freezes only its photograph. Keep the exposed core
-    // in place until both displayed finger pads hold that same point again.
-    const holdRadius=Math.max(9*tool.scale,(art.targets[g.index].contactRadius || 0)*.72);
-    if(!mousePress && contacts.size<2){g.regrip=true;return;}
-    if(tool.gap>holdRadius*2 || tool.padTips[0].x>tool.padTips[1].x+2.7*tool.scale)return;
-    if(g.regrip){
-      if(tool.padTips.some(tip=>distance(tip,g.coreGrip)>holdRadius))return;
-      g.regrip=false;g.liftStart={...g.point};g.liftBase=progress[g.index];
-    }
-    g.coreGrip={...g.point};
-    const shift=distance(g.point,g.liftStart);
-    const next=g.liftBase+(1-PRESS_PHASE)*shift/(35*tool.scale);
-    if(next>=1)detach();
-    else markProgress(g.index,next);
+    const g=active, compression=pressContact(g.index);
+    g.padPressure=(mousePress || contacts.size===2) ? (compression ?? 0) : 0;
+    if(!closing || !g.padPressure)return;
+    const resistance=clamp(stage?.targets[g.index]?.resistance || 1,.55,1.8);
+    markProgress(g.index,PRESS_PHASE*g.padPressure**resistance);
+    if(progress[g.index]<WHITEHEAD_READY)return;
+
+    const fragment=collectWhitehead(g.index);
+    active=null;binding=null;mousePress=null;
+    clearContacts();
+    if(hasOverview)focus(null,false);
+    save([fragment]);
+    fx('break',10);
+    if(!collected.every(Boolean))say('芯が取れました。次の白ニキビを選んでください。');
+    announceDone();
   }
 
   function pull() {
@@ -405,14 +390,7 @@ export async function startActivity({
     if(!active)return;
     active.point={x:tool.x,y:tool.y};
     if(!active.detached) {
-      if(kind==='pimple'){
-        const wasPressed=active.pressed;
-        squeeze(closing);
-        if(mousePress && !wasPressed && active.pressed && !active.detached){
-          // A single fast drag can contain both the press and the extraction.
-          moveTool(now);active.point={x:tool.x,y:tool.y};squeeze(closing);
-        }
-      }
+      if(kind==='pimple')squeeze(closing);
       else pull();
     }
     if(dirty){
@@ -434,14 +412,14 @@ export async function startActivity({
       if(kind==='pimple') {
         if(focusIndex!==null && available(focusIndex)){
           const compression=pressContact(focusIndex);
-          if((mousePress || touches.length===2) && compression!==null && (closing || progress[focusIndex]>=PRESS_PHASE))begin(focusIndex,now);
+          if((mousePress || touches.length===2) && compression!==null && closing)begin(focusIndex);
         }
       } else {
         if(tool.gap>3.8*tool.scale)jawsClosed=false;
         if((mouse || touches.length===2) && !jawsClosed && tool.gap<=1.4*tool.scale){
           jawsClosed=true;
           const i=nearestJaw();
-          if(i>=0)begin(i,now);
+          if(i>=0)begin(i);
         }
       }
     }
@@ -568,7 +546,6 @@ export async function startActivity({
     // Rebase on the exact rendered pose when a touchscreen merges, restores,
     // or reassigns one contact; the remaining material never jumps to that finger.
     if(contacts.size){
-      if(kind==='pimple' && active?.pressed && !active.detached)active.regrip=true;
       setBinding(false);requestPaint();
     }
     else release();
@@ -580,7 +557,7 @@ export async function startActivity({
     if(changed){
       const sx=next.width/(rect.width||next.width),sy=next.height/(rect.height||next.height);
       if(active){
-        for(const p of [active.point,active.start,active.liftStart,active.gripOffset]){p.x*=sx;p.y*=sy;}
+        for(const p of [active.point,active.start,active.gripOffset]){p.x*=sx;p.y*=sy;}
         if(active.waxCarry){active.waxCarry.x*=sx;active.waxCarry.y*=sy;}
       }
       for(const pop of hairPops.values()){
@@ -603,7 +580,7 @@ export async function startActivity({
   function paint(now) {
     paintId=0;
     if (disposed || paused || document.hidden) return;
-    if(mousePress && !active?.pressed)update(now);
+    if(mousePress)update(now);
     const g=active;
     ensureTool();
     let held=null, visibleTool=tool;
@@ -621,7 +598,6 @@ export async function startActivity({
       const t=art.targets[g.index],x=visibleTool.x/rect.width,y=visibleTool.y/rect.height;
       const exposure=clamp(progress[g.index]/PRESS_PHASE);
       held={index:g.index,x,y,dx:x-t.x,dy:y-t.y,grip:kind==='pimple'?(g.padPressure||0):1,
-        coreX:g.coreGrip?.x,coreY:g.coreGrip?.y,
         startX:g.start.x/rect.width,startY:g.start.y/rect.height,gripOffset:g.gripOffset,base:g.base,
         inputX:g.point.x/rect.width,inputY:g.point.y/rect.height,tension:g.tension,
         exposed:exposure,detached:g.detached,variant:g.variant};
@@ -676,6 +652,17 @@ export async function startActivity({
   if (pending) {
     settle();
     if(hasOverview)focus(null);
+  }
+  if(kind==='pimple' && compatible) {
+    // A previous version saved expressed cores while waiting for a drag.
+    const ready=[];
+    for(let i=0;i<count;i++){
+      if(!collected[i] && progress[i]>=WHITEHEAD_READY)ready.push(collectWhitehead(i));
+    }
+    if(ready.length){
+      if(hasOverview && collected[focusIndex])focus(null,false);
+      save(ready);
+    }
   }
   if(hasOverview)onViewChange?.(focusIndex===null?'overview':'detail');
   idle();

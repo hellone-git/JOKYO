@@ -348,6 +348,17 @@ export async function createActivityArt(kind,canvas,stage) {
     const p=clamp(frame.progress?.[i]||0,0,1),u=sizing;
     const rx=t.x*width,ry=t.y*height, chipped=kind==='ear'&&!!frame.chipped?.[i];
     const pos=frame.tool && a ? frame.tool : a?{x:a.x*width,y:a.y*height}:null;
+    if(kind==='pimple') {
+      if(frame.collected?.[i]||a?.detached) {
+        const r=2.4*u;
+        ellipse(ctx,rx,ry,r,r*.8,radial(ctx,rx,ry,r,[[0,'rgba(108,70,50,.40)'],[1,'rgba(108,70,50,0)']]));
+        return;
+      }
+      const pressure=clamp(a?.grip||0,0,1),exposed=clamp(a?.exposed??p/.64,0,1);
+      if(pressure)skinShift(i,rx,ry,0,-2*u*pressure,1-.16*pressure,1+.10*pressure);
+      pressBump(ctx,rx,ry,m.w*u,pressure,exposed);
+      return;
+    }
     if(a?.detached) {
       if(kind==='ear'&&a.variant==='chip') {
         const source=getGripPoint(i,0,true);
@@ -364,9 +375,7 @@ export async function createActivityArt(kind,canvas,stage) {
         }else pieceAt(i,pose.x,pose.y,pose.width,pose.height,pose.angle,a.variant);
         return;
       }
-      const drop=kind==='pimple'?2:0;
-      const w=kind==='pimple'?10:m.w, h=kind==='pimple'?14:m.h;
-      pieceAt(i,pos.x,pos.y+drop*u,w*u,h*u,m.angle||0,a.variant);
+      pieceAt(i,pos.x,pos.y,m.w*u,m.h*u,m.angle||0,a.variant);
       return;
     }
     if(frame.collected?.[i]||(m.coveredBy!=null&&!frame.collected?.[m.coveredBy]))return;
@@ -374,12 +383,16 @@ export async function createActivityArt(kind,canvas,stage) {
     const ex=pos?.x??gx,ey=pos?.y??gy,dx=ex-gx,dy=ey-gy;
     if(kind==='ear'){
       earOnSkin(i,m,ex,ey,p,chipped,a);
-    }else {
-      const pressure=clamp(a?.grip||0,0,1),exposed=clamp(a?.exposed??p,0,1);
-      if(pressure||p)skinShift(i,rx,ry,0,-2*u*pressure,1-.16*pressure,1+.10*pressure);
-      pressBump(ctx,rx,ry,m.w*u,pressure,exposed);
-      if(exposed>.055)pieceAt(i,a?.coreX??ex,a?.coreY??ey,(5+exposed*4)*u,(3+exposed*13)*u,-.13);
     }
+  }
+  function drawLegacyCore(frame) {
+    const i=0,a=frame.active?.index===i?frame.active:null;
+    if(frame.collected?.[i]||a?.detached)return;
+    const exposed=clamp(a?.exposed??(frame.progress?.[i]||0)/.64,0,1);
+    if(exposed<=.01)return;
+    const pore=targets[i],h=(2+14*exposed)*sizing,angle=-.13;
+    pieceAt(i,pore.x*width+Math.sin(angle)*h*.43,pore.y*height-Math.cos(angle)*h*.43,
+      (3+6*exposed)*sizing,h,angle);
   }
   function draw(frame={}) {
     resize();
@@ -408,15 +421,15 @@ export async function createActivityArt(kind,canvas,stage) {
       for(let i=0;i<targets.length;i++)hair.strand(ctx,i,root(i),sizing,view,frame);
     }else for(let i=0;i<targets.length;i++)renderTarget(i,frame);
     const tool=frame.tool;
-    if(!tool)return;
     if(kind==='pimple') {
-      fingertips.forEach((pad,i)=>{
+      if(tool?.padTips)fingertips.forEach((pad,i)=>{
         const p=tool.padTips[i];
         ctx.save();ctx.translate(p.x,p.y);
         fingertip(ctx,pads[i],pad,width,sizing);
         ctx.restore();
       });
-    }else drawActivityTool(ctx,tool,kind);
+      drawLegacyCore(frame);
+    }else if(tool)drawActivityTool(ctx,tool,kind);
   }
   resize();
   return {get targets(){resize();return targets;}, getGripPoint, hitDistance, draw};
