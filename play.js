@@ -467,10 +467,34 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
   }
   // Some touchscreens report two close fingertips as one moving contact.
   const mergeRadius=38;
+  // A thumb often stays planted while the other fingertip closes the jaws.
+  // Use that planted contact for translation during the pinch. Keep the
+  // accumulated offset so starting a pull cannot snap back to the midpoint.
+  let lastPair=null, aimDx=0, aimDy=0, pivot=null, openingAt=0;
+  function resetAim(){
+    lastPair=null;aimDx=aimDy=0;pivot=null;
+  }
   function pairPose(){
     const a=points.get(pair[0]);
     const b=merged?{x:a.x+merged.dx,y:a.y+merged.dy}:points.get(pair[1]);
-    return aligned(gesture.pose(a,b,{width:viewW,height:viewH}));
+    const span=Math.hypot(b.x-a.x,b.y-a.y);
+    if(lastPair){
+      const ax=a.x-lastPair.a.x,ay=a.y-lastPair.a.y;
+      const bx=b.x-lastPair.b.x,by=b.y-lastPair.b.y;
+      const da=Math.hypot(ax,ay),db=Math.hypot(bx,by);
+      if(pivot===null && !jawsClosed && lastPair.span-span>.45*Math.max(da,db)
+          && Math.min(da,db)<.32*Math.max(da,db)){
+        pivot=da<db?1:-1;
+        openingAt=lastPair.span;
+      }
+      if(pivot!==null){
+        aimDx+=pivot*(ax-bx)/2;aimDy+=pivot*(ay-by)/2;
+        if(span>=openingAt)pivot=null;
+      }
+    }
+    lastPair={a:{...a},b:{...b},span};
+    const shift=p=>({x:p.x+aimDx,y:p.y+aimDy});
+    return aligned(gesture.pose(shift(a),shift(b),{width:viewW,height:viewH}));
   }
   let mouse=false,mouseSpacing=CLOSED_SPACING,completeCalled=Boolean(saved?.done),loadError=false,initialTime=0,demoStarted=false;
   let lastRender=0,demoDone=false,lastCommit=0,pendingTouch=false;
@@ -714,7 +738,14 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
       points.set(e.pointerId,p);
       if(points.size===2){
         pair=Array.from(points.keys());
-        if(!merged){gesture.reset();resizeDx=resizeDy=0;}
+        if(!merged){gesture.reset();resetAim();resizeDx=resizeDy=0;}
+        else{
+          // Real contacts can return in a different order after a sensor merge.
+          const old=pose;
+          lastPair=null;pivot=null;merged=null;
+          const next=pairPose();
+          resizeDx+=old.x-next.x;resizeDy+=old.y-next.y;
+        }
         merged=null;
         touchPose();
       }
@@ -757,6 +788,7 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
       const ended=points.get(e.pointerId);
       if(!merged && e.pointerType==='touch' && points.size===2 && other &&
           Math.hypot(ended.x-other.x,ended.y-other.y)<=mergeRadius){
+        lastPair=null;pivot=null;
         pair=pair.filter(id=>id!==e.pointerId);
         merged={dx:ended.x-other.x,dy:ended.y-other.y};
       }else{
