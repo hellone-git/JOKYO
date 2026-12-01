@@ -1,6 +1,6 @@
 import { STAGES } from './stages.js';
 import { CLOSED_SPACING, FINGER_OFFSET, TOOL_ANGLE, createToolGesture, drawTweezers } from './tweezers.js';
-import { crustDepthPx, drawCrustStack, prepareCrustRelief } from './crust-relief.js';
+import { detailedCrust, crustDepthPx, drawCrustStack, prepareCrustRelief } from './crust-relief.js';
 
 const stageById = new Map(STAGES.map(stage => [stage.id, stage]));
 const zoomLevels = [0.5, 0.75, 1, 1.5, 2, 3, 4];
@@ -163,7 +163,7 @@ export function mountDrawer(container, { pieces = [], leftHanded=false, onUpdate
     }
   }
   function chipBitmap(p, g, sprite) {
-    const size = Math.max(1, sprite.naturalWidth);
+    const size = Math.max(1, sprite.width);
     // Sample for the current screen density. Zooming in refreshes a small preview.
     const sx = Math.min(size, Math.ceil(g.w * zoom * dpi * 1.25));
     const cached = chipCache.get(p.id);
@@ -173,7 +173,7 @@ export function mountDrawer(container, { pieces = [], leftHanded=false, onUpdate
       return cached;
     }
     if (cached) forgetChip(p.id);
-    const sy = sx * sprite.naturalHeight / size;
+    const sy = sx * sprite.height / size;
     const left = Math.floor(g.u0 * sx), top = Math.floor(g.v0 * sy);
     const cropLayer = layer => {
       const tile = document.createElement('canvas');
@@ -213,7 +213,8 @@ export function mountDrawer(container, { pieces = [], leftHanded=false, onUpdate
     if (!g) return;
     const x = (p.x - panX) * zoom, y = (p.y - panY) * zoom, r = g.radius * zoom + 12;
     if (x + r < 0 || x - r > width || y + r < 0 || y - r > height) return;
-    const sprite = images.get(Number(p.stageId));
+    const source = images.get(Number(p.stageId));
+    const sprite = source && p.detailed ? detailedCrust(source,Number(p.stageId)) : source;
     ctx.save(); ctx.translate(x, y); ctx.rotate(p.rotation); ctx.scale(zoom,zoom);
     if (sprite) {
       const chip = chipBitmap(p,g,sprite);

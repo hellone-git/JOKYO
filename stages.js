@@ -192,7 +192,11 @@ export const STAGES = [
     "stiffness": 1.12,
     "toughness": 0.93
   }
-];
+].map(stage=>{
+  const {x,y,w,h}=stage.box;
+  // Normalized saved mesh UVs stay centered on the same spot on the photo.
+  return {...stage,drawerWidth:stage.drawerWidth*2,box:{x:x-w/2,y:y-h/2,w:2*w,h:2*h}};
+});
 
 export const stages = STAGES;
 export default STAGES;

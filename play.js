@@ -1,7 +1,7 @@
 import {FLAT_CAST_X,FLAT_CAST_Y,wallPaths,paintWalls} from './crust-volume.js';
 import {captureFallingChip,drawFallingChips} from './falling-chips.js';
 import {PeelSheet} from './physics.js';
-import {prepareCrustRelief,crustDepthPx,drawCrustStack,drawHanging} from './crust-relief.js';
+import {detailedCrust,prepareCrustRelief,crustDepthPx,drawCrustStack,drawHanging} from './crust-relief.js';
 import {createSkinSurfaces, drawSkinRim, drawRevealedSkin} from './healed-skin.js';
 import {CLOSED_SPACING, REST_SPACING, MAX_SPACING, TOOL_ANGLE, createToolGesture, drawTweezers, gripForSpacing} from './tweezers.js';
 
@@ -31,14 +31,26 @@ function canvasOf(w,h) {
 }
 
 function sheetFor(sprite, stage, thicknessAt) {
-  const w=28,h=Math.max(10,Math.min(30,Math.round(w*sprite.height/sprite.width)));
-  const sample=canvasOf(w,h);
-  const ctx=sample.getContext('2d',{willReadFrequently:true});
-  ctx.imageSmoothingQuality="high";
-  ctx.drawImage(sprite,0,0,w,h);
-  const rgba=ctx.getImageData(0,0,w,h).data;
-  const mask=new Uint8Array(w*h);
-  for(let i=0;i<mask.length;i++) mask[i]=rgba[i*4+3]>63?1:0;
+  const w=34,h=Math.max(12,Math.min(38,Math.round(w*sprite.height/sprite.width)));
+  // Integrate photo coverage in each mesh cell. Direct low-resolution sampling
+  // skips narrow diagonal strands and makes one scratch fall into several pieces.
+  const sw=Math.max(w,sprite.width),sh=Math.max(h,sprite.height);
+  const ctx=canvasOf(sw,sh).getContext('2d',{willReadFrequently:true});
+  ctx.drawImage(sprite,0,0,sw,sh);
+  const rgba=ctx.getImageData(0,0,sw,sh).data;
+  const coverage=new Uint32Array(w*h),samples=new Uint32Array(w*h);
+  let totalAlpha=0;
+  for(let y=0;y<sh;y++){
+    const row=Math.floor(y*h/sh)*w;
+    for(let x=0;x<sw;x++){
+      const cell=row+Math.floor(x*w/sw),alpha=rgba[(y*sw+x)*4+3];
+      coverage[cell]+=alpha;samples[cell]++;totalAlpha+=alpha;
+    }
+  }
+  // Sparse linear scratches need their fine connecting fibers. A denser
+  // specimen can use a higher threshold to keep gaps between real spots open.
+  const threshold=totalAlpha/(sw*sh*255)<.13?3:63;
+  const mask=Uint8Array.from(coverage,(sum,i)=>sum>samples[i]*threshold?1:0);
   // Sampling the fibers around a photographic edge can leave single-cell islands.
   // Keep distinct real spots, discard sub-pixel debris disconnected from them.
   const seen=new Uint8Array(mask.length),parts=[];
@@ -162,7 +174,7 @@ function renderSeams(ctx,sheet,points,rect) {
 
 // Unit normals in the deformed material control the light independently of
 // triangle ordering. A folded-over triangle exposes a separate underside.
-function faceTone(ns,ps,aspect,normal,compression) {
+function faceTone(ns,ps,aspect,normal) {
   const [a,b,c]=ns,[p,q,r]=ps;
   const screen=(q.x-p.x)*(r.y-p.y)-(r.x-p.x)*(q.y-p.y);
   if(screen*normal<0)return 4;
@@ -170,7 +182,7 @@ function faceTone(ns,ps,aspect,normal,compression) {
   const bx=(c.x-a.x)*aspect,by=c.y-a.y,bz=c.z-a.z;
   const nx=ay*bz-az*by,ny=az*bx-ax*bz,nz=ax*by-ay*bx;
   const light=(-.39*nx-.49*ny+.78*nz)*Math.sign(normal)/(Math.hypot(nx,ny,nz)||1);
-  const shade=.78-light+compression*.16;
+  const shade=.78-light;
   if(shade<-.08)return 6;
   return shade>.53?3:shade>.28?2:shade>.10?1:5;
 }
@@ -282,24 +294,14 @@ function drawMeshWalls(ctx,sheet,material,points,dx,dy,depth){
   paintWalls(ctx,walls,sheet.seed,depth);
 }
 
-function renderSheet(ctx, sheet, tones, rect, pose) {
+function renderSheet(ctx, sheet, tones, rect) {
   if(!sheet || !tones || sheet.done)return;
   const nodes=sheet.nodes;if(!nodes.length)return;
   const depth=crustDepthPx(rect.w,sheet.seed);
   const {x,y,w,h}=rect,dx=depth*FLAT_CAST_X,dy=depth*FLAT_CAST_Y;
   const relief={top:tones[5],lower:tones[7],middle:tones[8],upper:tones[9]};
   const pinch=sheet.contact;
-  const squeeze=pinch&&pose?clamp((pose.grip-1.1)/.55,0,1):0;
-  const axisX=Math.cos(TOOL_ANGLE),axisY=Math.sin(TOOL_ANGLE);
-  const radius=Math.max(6,w*.086);
-  const points=nodes.map(n=>{
-    const px=x+n.x*w,py=y+(n.y-n.z*.42)*h;
-    if(!squeeze)return {x:px,y:py};
-    const vx=(n.x-pinch.u)*w,vy=(n.y-n.z*.42-pinch.v)*h;
-    const falloff=clamp(1-(vx*vx+vy*vy)/(radius*radius),0,1);
-    const along=(vx*axisX+vy*axisY)*squeeze*falloff*.55;
-    return {x:px-along*axisX,y:py-along*axisY,pressed:falloff>.01};
-  });
+  const points=nodes.map(n=>({x:x+n.x*w,y:y+(n.y-n.z*.42)*h}));
   if(sheet.partialGeometry||nodes.some(n=>Math.abs(n.z)>.0005))
     projectMaterial(sheet,tones.relief,points,rect,depth,pinch);
   const fixed=new Path2D(), closeShadow=new Path2D(), raisedShadow=new Path2D(), moving=[];
@@ -309,12 +311,12 @@ function renderSheet(ctx, sheet, tones, rect, pose) {
     active++;
     const ns=tri.i.map(i=>nodes[i]),ps=tri.i.map(i=>points[i]);
     const outer=sheet.partialGeometry?0:tri.edges.reduce((bits,id,j)=>sheet.edges[id].g<0?bits|(1<<j):bits,0);
-    if(ns.every((n,i)=>!ps[i].pressed&&Math.abs(n.x-n.u)+Math.abs(n.y-n.v)+Math.abs(n.z)<.0005)) {
+    if(ns.every(n=>Math.abs(n.x-n.u)+Math.abs(n.y-n.v)+Math.abs(n.z)<.0005)) {
       materialPath(fixed,ps,outer);still++;continue;
     }
     const [a,b,c]=ns,lift=(a.z+b.z+c.z)/3;
     const normal=(b.u-a.u)*(c.v-a.v)-(c.u-a.u)*(b.v-a.v);
-    const tone=faceTone(ns,ps,w/h,normal,ps.some(pt=>pt.pressed)?squeeze:0);
+    const tone=faceTone(ns,ps,w/h,normal);
     const face={ns,ps,lift,tone,outer};moving.push(face);
     if(lift>.003&&!sheet.airborne){
       const shadow=ps.map((pt,i)=>({x:pt.x+dx+ns[i].z*w*.22,y:pt.y+dy+ns[i].z*h*.59}));
@@ -444,7 +446,7 @@ export function captureDrape(sheet, fragment, drape, grip, rect, releasePull=nul
     draw(ctx,tones,rect,pose,progress,age,mapFree,airborne=false) {
       const shape=sample(rect,pose,progress,age,mapFree);
       shape.mesh.airborne=airborne;
-      renderSheet(ctx,shape.mesh,tones,shape.rect,shape.pose);
+      renderSheet(ctx,shape.mesh,tones,shape.rect);
     }
   };
 }
@@ -454,6 +456,7 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
   const points=new Map(), gesture=createToolGesture(leftHanded);
   const hand=leftHanded?-1:1, rotation=hand*TOOL_ANGLE;
   let viewW=1,viewH=1,dpr=1,alive=true,frame=0,sheet=null,base=null,sprite=null,tones=null;
+  const detailed=!saved || saved.detailed===true;
   let skinSurfaces=null, hanging=null, motionPendingSave=false;
   const falling=[];
   let pose=null,holding=false,caught=false,slipGate=false;
@@ -475,19 +478,25 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
   const previousTouchAction=canvas.style.touchAction;
   canvas.style.touchAction='none';
 
-  function photoRect(){
+  let layout=null;
+  function frameLayout(){
+    if(layout && layout.width===viewW && layout.height===viewH)return layout;
     const {width,height,box}=stage;
     const cx=(box.x+box.w/2)*width,cy=(box.y+box.h/2)*height;
-    const x=viewW*(leftHanded?.60:.40),y=viewH*.40;
-    // Keep the wound and its texture together. Each photo edge must extend
-    // at least as far from the wound as its corresponding viewport edge.
-    const scale=Math.max(x/cx,(viewW-x)/(width-cx),y/cy,(viewH-y)/(height-cy));
-    return {x:x-cx*scale,y:y-cy*scale,w:width*scale,h:height*scale};
+    const targetX=viewW*(leftHanded?.60:.40),targetY=viewH*.40;
+    const scale=Math.max(targetX/cx,(viewW-targetX)/(width-cx),targetY/cy,(viewH-targetY)/(height-cy));
+    const pw=width*scale,ph=height*scale,pad=Math.min(6,viewW*.01,viewH*.01);
+    // If a doubled specimen is wider than the phone, fit the entire outline
+    // and keep the original body photo at its established magnification.
+    const fit=Math.min(1,(viewW-2*pad)/(pw*box.w),(viewH-2*pad)/(ph*box.h));
+    const w=pw*box.w*fit,h=ph*box.h*fit;
+    const x=clamp(targetX,pad+w/2,viewW-pad-w/2),y=clamp(targetY,pad+h/2,viewH-pad-h/2);
+    const photo={x:clamp(x-cx*scale,viewW-pw,0),y:clamp(y-cy*scale,viewH-ph,0),w:pw,h:ph};
+    layout={width:viewW,height:viewH,photo,patch:{x:x-w/2,y:y-h/2,w,h}};
+    return layout;
   }
-  function patchRect(){
-    const r=photoRect(),b=stage.box;
-    return {x:r.x+b.x*r.w,y:r.y+b.y*r.h,w:r.w*b.w,h:r.h*b.h};
-  }
+  function photoRect(){return frameLayout().photo;}
+  function patchRect(){return frameLayout().patch;}
   function project(u,v){
     const r=patchRect();return {x:r.x+u*r.w,y:r.y+v*r.h};
   }
@@ -547,7 +556,7 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
     frameSoon();
   }
   function drawerFragment(f) {
-    return {stageId:stage.id,bounds:f.bounds,uvArea:f.uvArea,
+    return {stageId:stage.id,detailed,bounds:f.bounds,uvArea:f.uvArea,
       triangles:f.triangles.map(t=>typeof t[0]==='number'?t:t.flat())};
   }
   function graspAngle(face,r) {
@@ -592,7 +601,7 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
       vx+=n.vx*rect.w;vy+=n.vy*rect.h;
     }
     addFall({left:left-pad,top:top-pad,right:right+pad,bottom:bottom+pad},
-      c=>renderSheet(c,mesh,tones,rect,pose),{x:vx/mesh.nodes.length,y:vy/mesh.nodes.length},crustDepthPx(rect.w,mesh.seed));
+      c=>renderSheet(c,mesh,tones,rect),{x:vx/mesh.nodes.length,y:vy/mesh.nodes.length},crustDepthPx(rect.w,mesh.seed));
   }
   function dropHeld(){
     const held=hanging,shown=held.shown,rect=patchRect(),now=performance.now();
@@ -612,7 +621,7 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
     if(!sheet||demo)return;
     // The last skin bond and the grip are independent. Save both atomically
     // before showing controls that can leave or reset this run.
-    const snapshot={...sheet.serialize(),done:sheet.done};
+    const snapshot={...sheet.serialize(),detailed,done:sheet.done};
     if(hanging)snapshot.pendingChip={fragment:hanging.fragment,anchor:hanging.anchor};
     const justCompleted=sheet.done&&!completeCalled;
     if(justCompleted)completeCalled=true;
@@ -762,7 +771,7 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
     if(demo||!sheet||points.size||e.ctrlKey)return;
     e.preventDefault();
     const amount=clamp(e.deltaY*(e.deltaMode===1?.9:e.deltaMode===2?5:.055),-10,10);
-    mouseSpacing=clamp(mouseSpacing+amount,CLOSED_SPACING-38,MAX_SPACING);
+    mouseSpacing=clamp(mouseSpacing+amount,CLOSED_SPACING,MAX_SPACING);
     const p=mousePose(loc(e));
     if(mouse)act(p);else{pose=p;frameSoon();}
   }
@@ -816,7 +825,7 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
       drawSkinRim(ctx,skinSurfaces.rim,patch);
       drawRevealedSkin(ctx,skinSurfaces.exposed,sheet,patch);
       const tool=visibleTool();
-      renderSheet(ctx,sheet,tones,patch,tool);
+      renderSheet(ctx,sheet,tones,patch);
       if(falling.length){
         drawFallingChips(ctx,falling,now,viewH);
         if(falling.length)frameSoon();
@@ -841,11 +850,14 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
   }
   function load(){
     loadError=false;
-    Promise.all([loadPhoto(stage.base),loadPhoto(stage.sprite)]).then(async([b,s])=>{
+    Promise.all([loadPhoto(stage.base),loadPhoto(stage.sprite)]).then(async([b,source])=>{
+      const s=detailed?detailedCrust(source,stage.id):source;
       const prepared=await textureTones(s,stage.id);
       if(!alive){for(const t of prepared.slice(1))t.close?.();return;}
       base=b;sprite=s;tones=prepared;
-      skinSurfaces=createSkinSurfaces(s,stage.id,b,stage.box);
+      const photo=photoRect(),patch=patchRect();
+      skinSurfaces=createSkinSurfaces(s,stage.id,b,{x:(patch.x-photo.x)/photo.w,y:(patch.y-photo.y)/photo.h,
+        w:patch.w/photo.w,h:patch.h/photo.h});
       if(saved&&!demo)sheet=PeelSheet.restore(saved,prepared.relief.thicknessAt);
       else sheet=sheetFor(sprite,stage,prepared.relief.thicknessAt);
       if(!demo&&saved?.pendingChip?.fragment){

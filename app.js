@@ -89,7 +89,7 @@ function play(stage, demo) {
     <h1>${demo ? 'かさぶた' : String(stage.id).padStart(2,'0')+'　'+stage.name}</h1>
     ${demo ? '<button id="skip" type="button">スキップ</button>' : '<button id="reset" type="button">リセット</button>'}</header>
     <div class="play-field"><canvas aria-label="${demo ? '二本指の操作案内' : stage.name+'のかさぶたとピンセット'}"></canvas>
-    ${demo ? '<p class="guide-hint" hidden>先端がちょうど閉じたくらいが、いちばん剥がしやすいです。</p>' : ''}</div>
+    ${demo ? '<p class="guide-hint" hidden>指の中心が約2cmまで近づくと、先端がちょうど閉じて剥がしやすくなります。そこから指を寄せても握りは一定です。</p>' : ''}</div>
     </section>`;
   app.querySelector('#back').onclick = () => closeScreen(demo ? 'home' : 'stages');
   if (demo) app.querySelector('#skip').onclick = () => closeScreen('stages');

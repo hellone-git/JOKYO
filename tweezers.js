@@ -1,21 +1,20 @@
 // CSS centimeters are nominal and vary physically across devices. Ordinary
 // grips close at a fixed finger spacing; only an over-wide start has an offset.
-export const CLOSED_SPACING = 79;
+export const CLOSED_SPACING = 2 * 96 / 2.54;
 export const REST_SPACING = 154;
 export const MAX_SPACING = 189;
 export const FINGER_OFFSET = 156;
 export const TOOL_ANGLE = -Math.PI / 4;
 const diagonalOffset = FINGER_OFFSET * Math.SQRT1_2;
-const CLOSED_TOLERANCE = 5;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 function softKnee(distance) {
   const d=Math.max(0,distance);
   return d-1.8*(1-Math.exp(-d/1.8));
 }
 
-const maxOpening=softKnee(MAX_SPACING-CLOSED_SPACING-CLOSED_TOLERANCE);
+const maxOpening=softKnee(MAX_SPACING-CLOSED_SPACING);
 function openingFraction(spacing) {
-  return clamp(softKnee(spacing-CLOSED_SPACING-CLOSED_TOLERANCE)/maxOpening,0,1);
+  return clamp(softKnee(spacing-CLOSED_SPACING)/maxOpening,0,1);
 }
 
 export function jawGapForSpacing(spacing) {
@@ -23,9 +22,7 @@ export function jawGapForSpacing(spacing) {
 }
 
 export function gripForSpacing(spacing) {
-  const tighter=softKnee(CLOSED_SPACING-CLOSED_TOLERANCE-spacing);
-  const contact=(1-openingFraction(spacing))**1.5;
-  return clamp(contact+.027*tighter,0,1.75);
+  return (1-openingFraction(spacing))**1.5;
 }
 
 export function createToolGesture(leftHanded=false) {
@@ -36,12 +33,14 @@ export function createToolGesture(leftHanded=false) {
     const rawSpacing=Math.hypot(b.x-a.x,b.y-a.y);
     // Calibrate only when the initial finger spacing is wider than the spring.
     if(openingOffset===null)openingOffset=Math.max(0,rawSpacing-MAX_SPACING);
-    const spacing=clamp(rawSpacing-openingOffset,0,MAX_SPACING);
+    const spacing=clamp(rawSpacing-openingOffset,CLOSED_SPACING,MAX_SPACING);
     const midX=(a.x+b.x)*.5,midY=(a.y+b.y)*.5;
     const x=bounds?clamp(midX,0,bounds.width):midX;
     const y=bounds?clamp(midY,0,bounds.height):midY;
     // Shorten equally on both axes near the left or top border, preserving 45°.
-    const offset=bounds?Math.min(diagonalOffset,leftHanded?bounds.width-x:x,y):diagonalOffset;
+    const nearSide=bounds?(leftHanded?bounds.width-x:x):diagonalOffset;
+    const farSide=bounds?bounds.width-nearSide:diagonalOffset;
+    const offset=bounds?Math.min(diagonalOffset,nearSide,y,2*farSide,2*(bounds.height-y)):diagonalOffset;
     return {x:x+direction*offset,y:y-offset,midX,midY,spacing,rawSpacing,reach:offset/Math.SQRT1_2,
             rotation:direction*Math.PI/4,grip:gripForSpacing(spacing),contacts:[a,b]};
   }
@@ -126,16 +125,14 @@ function shoulderRadius(spacing,resting) {
   // The pads span several centimetres on the glass. Only the change in pad
   // spacing opens the sprung steel; a closed instrument retains its narrow body.
   const change=spacing-CLOSED_SPACING;
-  return Math.max(5,19.8 + change*(change>0?.21:.115));
+  return 19.8 + Math.max(0,change)*.21;
 }
 
 function solidGeometry(spacing,reach,rotation,resting) {
   const c=Math.cos(rotation),s=Math.sin(rotation);
   const qx=c*viewX+s*viewY,qy=-s*viewX+c*viewY;
-  const grip=gripForSpacing(spacing);
   const half=shoulderRadius(spacing,resting);
   const gap=jawGapForSpacing(spacing)*(resting?.17:1);
-  const flex=resting?0:Math.max(0,grip-1)*26.2;
   const heelRadius=resting?half*.67:clamp(14.2+(spacing-CLOSED_SPACING)*.022,11.7,17);
   // Moving the contact band toward the jaws does not shorten the actual steel.
   // Only a grip at the edge of the screen compresses the front projection.
@@ -145,14 +142,14 @@ function solidGeometry(spacing,reach,rotation,resting) {
   const stations=[];
   const front=(side,t)=>{
     const root=gap*.5+.17;
-    return {x:side*bezier(root,root+(half-root)*.28+flex,half+flex*.44,half,t),
+    return {x:side*bezier(root,root+(half-root)*.28,half,half,t),
       y:bezier(0,reach*.28,reach*.68,reach,t), f:t, a:t*reach,
       height:height*(.018+.982*(1-Math.pow(1-t,1.65))),
       rise:.22+(reach*.075+5.8)*t,
-      gauge:gauge*(.11+.89*smooth(t*2.4)),roll:side*(-.13+.20*t-.14*grip/1.75)};
+      gauge:gauge*(.11+.89*smooth(t*2.4)),roll:side*(-.21+.20*t)};
   };
   const back=(side,t)=>({
-    x:side*bezier(half,Math.max(heelRadius+.7,half-flex*.17),lerp(half,heelRadius,.55),heelRadius,t),
+    x:side*bezier(half,Math.max(heelRadius+.7,half),lerp(half,heelRadius,.55),heelRadius,t),
     y:reach+tailLength*t,f:1+t,a:reach+tailLength*t,
     height:height*(1-.12*smooth(t)),rise:reach*.075+6.02+7*smooth(t),
     gauge,roll:side*(-.02+.15*Math.sin(Math.PI*t))*(1-t)
@@ -322,7 +319,7 @@ function renderToolStamp(target,spacing,reach,angle,rest,scale,density) {
 export function drawTweezers(ctx,pose) {
   if(!pose||!Number.isFinite(pose.x+pose.y))return;
   const rest=!!pose.atRest;
-  const spacing=clamp(pose.spacing??CLOSED_SPACING,0,MAX_SPACING);
+  const spacing=clamp(pose.spacing??CLOSED_SPACING,CLOSED_SPACING,MAX_SPACING);
   const angle=pose.rotation??TOOL_ANGLE,reach=clamp(pose.reach??FINGER_OFFSET,0,FINGER_OFFSET);
   const scale=clamp(pose.displayScale??1,.15,2.5);
   const density=clamp(Math.hypot(ctx.getTransform().a,ctx.getTransform().b)||1,1,1.75);

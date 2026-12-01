@@ -10,6 +10,43 @@ function surface(w,h) {
 const limit=(n,a,b)=>Math.max(a,Math.min(b,n));
 const smooth=n=>{n=limit(n,0,1);return n*n*(3-2*n);};
 
+const detailedTextures=new WeakMap();
+
+// Two smooth, stage-specific coordinate warps add scallops and narrow inlets.
+// Sampling all four channels in premultiplied alpha keeps the outlined texture,
+// physical mask, skin margin and collected fragments registered in the same UVs.
+export function detailedCrust(source,seed){
+  const cached=detailedTextures.get(source);
+  if(cached && cached.seed===seed)return cached.canvas;
+  const w=source.width,h=source.height,short=Math.min(w,h);
+  const canvas=surface(w,h),ctx=canvas.getContext('2d',{willReadFrequently:true});
+  ctx.drawImage(source,0,0);
+  const original=ctx.getImageData(0,0,w,h).data,output=ctx.createImageData(w,h);
+  const waves=(length,phase)=>Float32Array.from({length},(_,i)=>{
+    const t=i/short;
+    return short*(.062*Math.sin(14*t+phase)+.030*Math.sin(33*t-phase)
+                +.013*Math.sin(69*t+.4*phase));
+  });
+  const phase=seed*1.761,dx=waves(h,phase),dy=waves(w,phase+2.36);
+  const taper=n=>Float32Array.from({length:n},(_,i)=>Math.sin(Math.PI*i/Math.max(1,n-1)));
+  const tx=taper(w),ty=taper(h),out=output.data;
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+    const u=limit(x+dx[y]*tx[x],0,w-1),a=Math.floor(u),b=Math.min(w-1,a+1),fx=u-a;
+    const v=limit(y+ty[y]*(dy[a]+fx*(dy[b]-dy[a])),0,h-1);
+    const c=Math.floor(v),d=Math.min(h-1,c+1),fy=v-c;
+    const tl=4*(c*w+a),tr=4*(c*w+b),bl=4*(d*w+a),br=4*(d*w+b);
+    const p=(y*w+x)*4;
+    const s=original[tl+3]*(1-fx)*(1-fy),t=original[tr+3]*fx*(1-fy);
+    const m=original[bl+3]*(1-fx)*fy,n=original[br+3]*fx*fy,alpha=s+t+m+n;
+    if(alpha<.5)continue;
+    out[p+3]=alpha;
+    for(let k=0;k<3;k++)out[p+k]=(original[tl+k]*s+original[tr+k]*t+original[bl+k]*m+original[br+k]*n)/alpha;
+  }
+  ctx.putImageData(output,0,0);
+  detailedTextures.set(source,{seed,canvas});
+  return canvas;
+}
+
 // Heights are fractions of the local crust thickness, measured in material UVs.
 // The same field supplies micro-surface normals and the depths of the cut walls.
 function heightField(rgba,w,h,seed) {
@@ -51,7 +88,9 @@ function heightField(rgba,w,h,seed) {
     const grain=noise(x/granule+14,y/granule);
     const r=rgba[4*i],g=rgba[4*i+1];
     const grainHeight=.075*grain+.095*limit((r*.43+g*.57-15)/70,0,1);
-    const interior=.40+.75*large+.27*plate+.215*mid-.40*valley+grainHeight;
+    const fissure=smooth(1-Math.abs(mid-.54)/.095)*smooth((large-.31)/.35);
+    const ridge=smooth((plate-.47)/.27)*smooth((mid-.40)/.36);
+    const interior=.40+.75*large+.27*plate+.215*mid-.40*valley+grainHeight-.17*fissure+.12*ridge;
     const edge=smooth(distance[i]/edgeSpan);
     field[i]=interior*(.20+.80*edge)+.065*mid;
   }

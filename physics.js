@@ -484,10 +484,10 @@ export class PeelSheet {
     const follow=1-Math.exp(-step/.055);
     const x=oldX+(dx-oldX)*follow,y=oldY+(dy-oldY)*follow;
     h.headingX=x;h.headingY=y;
-    if(grip<1.50 || !h.attachedCount){h.crossLoad=null;return false;}
+    if(grip<.995 || !h.attachedCount){h.crossLoad=null;return false;}
     let load=h.crossLoad;
     if(load && load.x*dx+load.y*dy<.55){h.crossLoad=null;load=null;}
-    if(!load && oldX*dx+oldY*dy<-.32 && Math.hypot(oldX,oldY)>.70 && h.totalTravel-step>.105 &&
+    if(!load && oldX*dx+oldY*dy<-.72 && Math.hypot(oldX,oldY)>.70 && h.totalTravel-step>.105 &&
         h.attachedCount<h.faces.length){
       load=h.crossLoad={x:dx,y:dy,work:0};
     }
@@ -495,9 +495,9 @@ export class PeelSheet {
     if(load.sample!==h.sample){load.sample=h.sample;load.spent=0;}
     // One coarse input event is not evidence of sustained transverse load,
     // regardless of the number of solver substeps used to draw that event.
-    const work=Math.min(step*(load.x*dx+load.y*dy)*clamp((grip-1.35)/.32,0,1),.06-load.spent);
+    const work=Math.min(step*(load.x*dx+load.y*dy),.06-load.spent);
     load.spent+=work;load.work+=work;
-    return load.work>.096+.044*this.toughness+.016*(this.triangles[h.face].hardness??.5);
+    return load.work>.225+.040*this.toughness+.015*(this.triangles[h.face].hardness??.5);
   }
 
   _continuousSeam(edges) {
@@ -925,6 +925,7 @@ export class PeelSheet {
   move(u,v,grip=1,transport) {
     const out=emptyMotion(), h=this.held;
     if(!h || !Number.isFinite(u) || !Number.isFinite(v) || !Number.isFinite(grip))return out;
+    grip=Math.min(1,grip);
     if(grip<.58){out.slip=1; this.release(); return out;}
     const mx=u-h.prevU,my=v-h.prevV;
     // Rotating the stainless tool can sweep the tip around a stationary
@@ -938,8 +939,7 @@ export class PeelSheet {
     if(tipTravel>Math.max(.9,14/Math.max(this.width,this.height))){
       out.slip=1;this.release();return out;
     }
-    const pressure=ease((grip-1.10)/.55);
-    out.stress=pressure; out.slip=h.slip;
+    out.slip=h.slip;
     if(travel<(transport?.width>0&&transport.height>0?1e-8:.0006)){
       if(transport && tipTravel>=.0006){
         out.slip=1;this.release();
@@ -966,8 +966,7 @@ export class PeelSheet {
       const referenceDot=h.referenceX*dx+h.referenceY*dy;
       const changedDir=(h.referenceX||h.referenceY) ? ease((.64-referenceDot)/.76) : 0;
       const shear=clamp(Math.max(rimShear,changedDir),0,1);
-      const load=Math.max(shear,pressure);
-      out.stress=Math.max(out.stress,load);
+      out.stress=Math.max(out.stress,shear);
       h.slip=clamp(h.slip+step*(weak*6.7-(1-weak)*2.5),0,1);
       out.slip=h.slip;
       if(h.slip>=1){this.release();break;}
@@ -980,7 +979,7 @@ export class PeelSheet {
       const traction=ease((stretch-.004)/.035)*clamp(.18+.82*radial,0,1);
       h.frontX+=dx*sampledStep*(1-h.slip*.8);
       h.frontY+=dy*sampledStep*(1-h.slip*.8);
-      const energy=sampledStep*h.frontWork*stick*traction*(1-.57*load)/this.stiffness;
+      const energy=sampledStep*h.frontWork*stick*traction*(1-.57*shear)/this.stiffness;
       const front=Math.hypot(h.frontX,h.frontY);
       const resistance=this._resistFront(h,dx,dy,front,sampledStep,traction*stick,energy,transport);
       if(resistance.held)continue;
