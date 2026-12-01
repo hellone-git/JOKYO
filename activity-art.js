@@ -185,7 +185,10 @@ export async function prepareActivityPieces(kind,collection) {
       .map(p=>ACTIVITY_STAGES.ear[p.level-1]?.targets[p.index]).filter(m=>m?.legacyCoatBand!=null).map(m=>m.material));
     await Promise.all([...oldTypes].map(type=>prepareEarCoat(type,t=>photo('ear','coat-'+t))));
   }
-  if(kind==='ear'||kind==='nail'||kind==='hair')materialPhotos.set(kind,await photo(kind,'materials'));
+  if(kind==='nail'){
+    const [atlas,debris]=await Promise.all([photo(kind,'materials'),photo(kind,'debris')]);
+    materialPhotos.set(kind,atlas);materialPhotos.set('nail-debris',debris);
+  }else if(kind==='ear'||kind==='hair')materialPhotos.set(kind,await photo(kind,'materials'));
 }
 const nailCells={straight:0,spread:1,fluff:2,grime:3,crumb:3,hangnail:4,sheet:5};
 function samplePiece(ctx,kind,index,level,mark,variant) {
@@ -212,7 +215,7 @@ export function drawActivityPiece(ctx,piece,width,height) {
   const {kind,index=0,level,variant}=piece;
   const mark=ACTIVITY_STAGES[kind]?.[level-1]?.targets[index] ?? (kind==='hair' && !level ? anatomy.hair.marks[index] : null);
   if(kind==='nail'&&piece.nailProfile&&materialPhotos.has('nail')) {
-    return drawNailDrawerPiece(ctx,piece,mark || legacyNailStage.targets[0],materialPhotos.get('nail'),width,height);
+    return drawNailDrawerPiece(ctx,piece,mark || legacyNailStage.targets[0],materialPhotos.get('nail'),materialPhotos.get('nail-debris'),width,height);
   }
   if(kind==='ear'&&mark?.legacyCoatBand!=null&&(mark.plug||!piece.canalSpecimen))
     return drawLargeEarPiece(ctx,mark,width,height,variant,!piece.canalSpecimen);
@@ -281,8 +284,8 @@ export async function createActivityArt(kind,canvas,stage) {
     return createEarField(canvas,original,{outer,entry,canal},drawActivityPiece,drawActivityTool);
   }
   if(kind==='nail') {
-    const [background,atlas]=await Promise.all([photo('nail'),photo('nail','materials')]);
-    return createNailField(canvas,stage || legacyNailStage,background,atlas,drawActivityTool);
+    const [background,atlas,debris]=await Promise.all([photo('nail'),photo('nail','materials'),photo('nail','debris')]);
+    return createNailField(canvas,stage || legacyNailStage,background,atlas,debris,drawActivityTool);
   }
   if(kind==='pimple'&&stage) {
     return createPimpleArt(canvas,stage);

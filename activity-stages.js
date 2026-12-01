@@ -115,16 +115,61 @@ function nailTarget(position, material, w, h, tilt, resistance=1, extra={}) {
   return mark(x,nailRimAt(x),tilt-90,w,h,material,resistance,extra);
 }
 const nailLevels = [
-  ['一本の黒い繊維', [nailTarget(.508,'straight',36,6,3.12,.78)]],
-  ['爪先の短い糸くず', [nailTarget(.342,'straight',22,6,-2.08,.83),nailTarget(.642,'straight',18,5,6.76,.88)]],
-  ['横に寝た平たい繊維', [nailTarget(.375,'spread',39,7,38.48,1.02),nailTarget(.758,'straight',23,6,-6.24,.88)]],
-  ['ふわふわの糸くず', [nailTarget(.292,'fluff',25,21,-9.88,.83),nailTarget(.558,'fluff',33,25,3.64,.95),nailTarget(.808,'fluff',20,16,13,.91)]],
-  ['隅の皮片と糸くず', [nailTarget(.075,'sheet',22,15,-16.12,1.05),nailTarget(.225,'fluff',20,15,-10.4,.91),nailTarget(.825,'straight',28,7,11.96,.96)]],
-  ['扇状に開いた繊維', [nailTarget(.217,'spread',31,12,-27.56,1),nailTarget(.392,'spread',29,14,-8.84,1.04),nailTarget(.608,'spread',32,12,7.8,1.06),nailTarget(.783,'spread',31,14,24.44,1.01)]],
-  ['塊の下の汚れ', [nailTarget(.525,'fluff',37,24,3.64,1.12),nailTarget(.518,'grime',24,17,-2.08,1.16,{coveredBy:0}),nailTarget(.208,'straight',27,7,-10.92,1),nailTarget(.825,'crumb',13,9,13,1.02)]],
-  ['爪の横のささくれ', [nailTarget(.043,'hangnail',26,12,-18.72,1.06),nailTarget(.158,'fluff',24,15,-9.36,.97),nailTarget(.392,'straight',26,6,-6.76,1.02),nailTarget(.625,'fluff',26,17,8.32,1.04),nailTarget(.842,'straight',27,8,13.52,1.08)]],
-  ['長い繊維の下の粒', [nailTarget(.475,'spread',53,8,39.52,1.18),nailTarget(.475,'crumb',12,9,-1.04,.91,{coveredBy:0}),nailTarget(.592,'crumb',10,8,6.76,.93,{coveredBy:0}),nailTarget(.192,'fluff',22,14,-11.44,.96),nailTarget(.792,'straight',30,7,13.52,1.04)]],
-  ['爪先いっぱいのほこり', [nailTarget(.067,'hangnail',23,13,-18.2,1.13),nailTarget(.183,'grime',25,18,-9.36,1.15),nailTarget(.367,'spread',35,12,30.16,1.17),nailTarget(.558,'fluff',27,21,3.64,1.09),nailTarget(.725,'crumb',17,10,10.92,1.06),nailTarget(.892,'straight',36,7,18.2,1.14)]]
+  ['藍色の靴下の糸', [
+    nailTarget(.508,'straight',36,6,3.12,.78,{debris:'indigo'})
+  ]],
+  ['黒い糸と白い綿の輪', [
+    nailTarget(.342,'straight',22,6,-2.08,.83),
+    nailTarget(.642,'straight',18,5,6.76,.88,{debris:'cotton'})
+  ]],
+  ['横に寝た繊維と靴下の糸', [
+    nailTarget(.375,'spread',39,7,38.48,1.02),
+    nailTarget(.758,'straight',23,6,-6.24,.88,{debris:'indigo'})
+  ]],
+  ['綿の輪と毛玉', [
+    nailTarget(.292,'fluff',25,21,-9.88,.83),
+    nailTarget(.558,'fluff',33,25,3.64,.95,{debris:'cotton'}),
+    nailTarget(.808,'fluff',20,16,13,.91,{debris:'wool'})
+  ]],
+  ['薄い角質とうす皮', [
+    nailTarget(.075,'sheet',22,15,-16.12,1.05),
+    nailTarget(.225,'fluff',20,15,-10.4,.91,{debris:'keratin'}),
+    nailTarget(.825,'straight',28,7,11.96,.96)
+  ]],
+  ['扇状の繊維と絡んだ綿', [
+    nailTarget(.217,'spread',31,12,-27.56,1),
+    nailTarget(.392,'spread',29,14,-8.84,1.04,{debris:'indigo'}),
+    nailTarget(.608,'spread',32,12,7.8,1.06,{debris:'cotton'}),
+    nailTarget(.783,'spread',31,14,24.44,1.01,{debris:'keratin'})
+  ]],
+  ['毛玉の下の土と砂', [
+    nailTarget(.525,'fluff',37,24,3.64,1.12,{debris:'wool'}),
+    nailTarget(.518,'grime',24,17,-2.08,1.16,{coveredBy:0,debris:'earth'}),
+    nailTarget(.208,'straight',27,7,-10.92,1),
+    nailTarget(.825,'crumb',13,9,13,1.02,{debris:'sand'})
+  ]],
+  ['ささくれと爪の横の繊維', [
+    nailTarget(.043,'hangnail',26,12,-18.72,1.06),
+    nailTarget(.158,'fluff',24,15,-9.36,.97),
+    nailTarget(.392,'straight',26,6,-6.76,1.02,{debris:'indigo'}),
+    nailTarget(.625,'fluff',26,17,8.32,1.04,{debris:'cotton'}),
+    nailTarget(.842,'straight',27,8,13.52,1.08)
+  ]],
+  ['長い繊維の下の砂粒', [
+    nailTarget(.475,'spread',53,8,39.52,1.18),
+    nailTarget(.475,'crumb',12,9,-1.04,.91,{coveredBy:0}),
+    nailTarget(.592,'crumb',10,8,6.76,.93,{coveredBy:0,debris:'sand'}),
+    nailTarget(.192,'fluff',22,14,-11.44,.96,{debris:'wool'}),
+    nailTarget(.792,'straight',30,7,13.52,1.04,{debris:'indigo'})
+  ]],
+  ['爪先を埋めるほこりと毛玉', [
+    nailTarget(.067,'hangnail',23,13,-18.2,1.13),
+    nailTarget(.183,'grime',25,18,-9.36,1.15),
+    nailTarget(.367,'spread',35,12,30.16,1.17,{debris:'keratin'}),
+    nailTarget(.558,'fluff',27,21,3.64,1.09,{debris:'wool'}),
+    nailTarget(.725,'crumb',17,10,10.92,1.06,{debris:'sand'}),
+    nailTarget(.892,'straight',36,7,18.2,1.14,{debris:'indigo'})
+  ]]
 ];
 // The exposed coverage rises from a single filament to an uninterrupted
 // packed rim. Per-piece regions clear separately and keep their original IDs.
@@ -147,7 +192,7 @@ function strand(x,y,material,pull,length) {
     {shape:strand.shape,color:strand.color});
 }
 // Coordinates and growth angles are registered to the clean photograph for
-// each numbered stage. The frame keeps the identifying joint, brow or navel
+// each numbered stage. The frame keeps the identifying joint, toes or navel
 // visible next to the working area at different screen aspect ratios.
 const hairLevels = [
   ['すねの細い毛', 'shin-a', [.19,.06,.78,.74], [
@@ -156,8 +201,8 @@ const hairLevels = [
   ['前腕の長さの違う毛', 'forearm-a', [.20,.26,.83,.87], [
     strand(.405,.39,'dark',55,19),strand(.61,.55,'dark',66,29)
   ]],
-  ['眉の縁の細い毛', 'brow-a', [.13,.28,.83,.72], [
-    strand(.29,.464,'dark',-155,19),strand(.52,.311,'dark',-163,17),strand(.70,.505,'dark',-144,18)
+  ['足の甲の細い毛', 'foot', [.14,.06,.86,.76], [
+    strand(.365,.43,'dark',-96,19),strand(.63,.51,'dark',-82,17),strand(.48,.65,'dark',-108,18)
   ]],
   ['お腹の細い毛と太い毛', 'abdomen-a', [.23,.30,.77,.73], [
     strand(.39,.504,'dark',55,19),strand(.574,.49,'coarse',117,23),
@@ -183,11 +228,11 @@ const hairLevels = [
     strand(.685,.472,'dark',113,24),strand(.312,.543,'white',110,22),
     strand(.466,.592,'dark',123,25),strand(.367,.687,'white',110,26)
   ]],
-  ['眉の上下に混じる白い毛', 'brow-b', [.11,.26,.90,.73], [
-    strand(.184,.536,'short',-51,14),strand(.283,.382,'white-coarse',-40,16),
-    strand(.366,.506,'curly',-34,15),strand(.416,.341,'curly',-28,16),
-    strand(.497,.474,'short',-24,14),strand(.55,.318,'white-coarse',-19,16),
-    strand(.634,.459,'short',-14,15),strand(.707,.330,'white-coarse',-7,17),strand(.79,.452,'curly',11,14)
+  ['ひざに混じる白い毛', 'knee', [.17,.19,.83,.77], [
+    strand(.34,.34,'short',113,14),strand(.56,.31,'white-coarse',84,16),
+    strand(.68,.42,'curly',63,15),strand(.46,.43,'curly',102,16),
+    strand(.31,.52,'short',115,14),strand(.56,.53,'white-coarse',82,16),
+    strand(.66,.62,'short',66,15),strand(.43,.65,'white-coarse',101,17),strand(.54,.72,'curly',86,14)
   ]],
   ['へその下に集まる腹毛', 'abdomen-b', [.22,.27,.79,.695], [
     strand(.408,.452,'dark',51,18),strand(.564,.447,'short',132,15),

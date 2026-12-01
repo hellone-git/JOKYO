@@ -5,6 +5,16 @@ const rimY=[481,469,459,452,447,443,440,437,435,433,432,431,
   432,432,434,435,438,441,445,449,456,462,471,483].map(y=>y/1536);
 const rimEnd=rimStart+step*(rimY.length-1);
 const cells={straight:0,spread:1,fluff:2,grime:3,crumb:3,hangnail:4,sheet:5};
+// Six macro photographs share a 3 × 2 atlas. The y value registers a solid
+// pixel near the right end of the specimen with the playable exposed lip.
+const debrisPhotos={
+  indigo:  {cell:0,anchorY:.547,aspect:3.7,length:1.0,tip:7.2},
+  cotton:  {cell:1,anchorY:.496,aspect:1.95,length:.88,tip:7.5},
+  keratin: {cell:2,anchorY:.410,aspect:1.86,length:.88,tip:7.1},
+  sand:    {cell:3,anchorY:.496,aspect:1.68,length:.69,tip:6.5},
+  earth:   {cell:4,anchorY:.496,aspect:1.80,length:.76,tip:6.8},
+  wool:    {cell:5,anchorY:.574,aspect:1.52,length:.87,tip:7.8}
+};
 const clamp=(n,a,b)=>Math.max(a,Math.min(b,n));
 export const nailRimX=fraction=>rimStart+fraction*(rimEnd-rimStart);
 export function nailRimAt(x) {
@@ -31,12 +41,15 @@ function photoCell(ctx,atlas,cell,x,y,w,h,rotation=0) {
 
 // The same fixed-size tile moves out from under the nail. In local coordinates,
 // the root is at (0,0), positive y points out, and the tip ends at tipY.
-function specimen(atlas,m,level,index,spreadLeft,spreadRight,s,needMask=true) {
+function specimen(atlas,newAtlas,m,level,index,spreadLeft,spreadRight,s,debris,needMask=true) {
   const rand=randomStream(level*683+index*431+742);
   const coarse=m.shape==='grime'||m.shape==='crumb';
-  const depth=(m.w+.45*m.h+7)*s;
-  const tipY=(m.shape==='straight'?5.3:5.6+rand()*1.5)*s;
-  const left=Math.max(spreadLeft,.52*m.h*s+3*s), right=Math.max(spreadRight,.52*m.h*s+3*s);
+  const photo=debrisPhotos[debris];
+  const depth=(m.w+.45*m.h+7)*(photo?.length??1)*s;
+  const tipY=(photo?.tip??(m.shape==='straight'?5.3:5.6+rand()*1.5))*s;
+  const photoWidth=photo?(depth+tipY)/photo.aspect:0;
+  const half=photo?photoWidth*.62+2*s:.52*m.h*s+3*s;
+  const left=Math.max(spreadLeft,half),right=Math.max(spreadRight,half);
   const density=2;
   const tile=document.createElement('canvas');
   tile.width=Math.ceil((left+right+12*s)*density);
@@ -100,40 +113,49 @@ function specimen(atlas,m,level,index,spreadLeft,spreadRight,s,needMask=true) {
       }
     }
   }
-  const bodyW=Math.max(4*s,m.h*s), bodyLength=depth+tipY*.63;
-  photoCell(ctx,atlas,cells[m.shape],0,(tipY-depth)*.5,
-    bodyLength,bodyW,Math.PI/2+(rand()-.5)*.08);
-  // A visible material-specific lip gives even a single protruding fibre a
-  // real pixel to grip. It is part of the tile, so it moves with the body.
-  const pale=m.shape==='sheet'||m.shape==='hangnail';
-  const strands=coarse?4:m.shape==='straight'?2:6;
-  for(let j=0;j<strands;j++) {
-    const x=j===0?0:(rand()-.5)*Math.min(14*s,bodyW*.65);
-    const end=j===0?tipY:tipY*(.35+rand()*.55);
-    ctx.beginPath();ctx.moveTo(x+(rand()-.5)*bodyW*.55,-depth*.65);
-    ctx.bezierCurveTo(x-2.3*s,-depth*.30,x+1.7*s,end-3*s,x,end);
-    ctx.strokeStyle=pale?(j%2?'#d7b798':'#97765c'):coarse?'#685548':
-      (j%3===0?'#403932':j%3===1?'#716458':'#998d80');
-    ctx.lineWidth=(pale?1.55:coarse?1.45:j===0?1.35:.70)*s;
-    ctx.lineCap='round';ctx.stroke();
+  if(photo){
+    // Annular cotton, angular grains and folded skin keep their own silhouette
+    // as their hidden portion slides out; the photographed face is the hit mask.
+    const length=depth+tipY;
+    photoCell(ctx,newAtlas,photo.cell,(photo.anchorY-.5)*photoWidth,tipY-.55*s-(238/256-.5)*length,
+      length,photoWidth,Math.PI/2);
+  }else{
+    const bodyW=Math.max(4*s,m.h*s), bodyLength=depth+tipY*.63;
+    photoCell(ctx,atlas,cells[m.shape],0,(tipY-depth)*.5,
+      bodyLength,bodyW,Math.PI/2+(rand()-.5)*.08);
+    // A visible material-specific lip gives even a single protruding fibre a
+    // real pixel to grip. It is part of the tile, so it moves with the body.
+    const pale=m.shape==='sheet'||m.shape==='hangnail';
+    const strands=coarse?4:m.shape==='straight'?2:6;
+    for(let j=0;j<strands;j++) {
+      const x=j===0?0:(rand()-.5)*Math.min(14*s,bodyW*.65);
+      const end=j===0?tipY:tipY*(.35+rand()*.55);
+      ctx.beginPath();ctx.moveTo(x+(rand()-.5)*bodyW*.55,-depth*.65);
+      ctx.bezierCurveTo(x-2.3*s,-depth*.30,x+1.7*s,end-3*s,x,end);
+      ctx.strokeStyle=pale?(j%2?'#d7b798':'#97765c'):coarse?'#685548':
+        (j%3===0?'#403932':j%3===1?'#716458':'#998d80');
+      ctx.lineWidth=(pale?1.55:coarse?1.45:j===0?1.35:.70)*s;
+      ctx.lineCap='round';ctx.stroke();
+    }
   }
   return {tile,ox,oy,density,depth,tipY,
     mask:needMask ? ctx.getImageData(0,0,tile.width,tile.height).data : null};
 }
 
 export function nailDrawerBounds(mark,profile) {
-  const depth=mark.w+.45*mark.h+7, half=Math.max(3,mark.h*.52+3);
+  const photo=debrisPhotos[profile.debris],depth=(mark.w+.45*mark.h+7)*(photo?.length??1);
+  const half=photo?(depth+photo.tip)/photo.aspect*.62+2:Math.max(3,mark.h*.52+3);
   const l=Math.max(profile.left,half),r=Math.max(profile.right,half);
   return [l+r+12+Math.abs(mark.dirX)*(depth+8), depth*Math.abs(mark.dirY)+(l+r)*Math.abs(profile.slope)+14];
 }
 const drawerTiles=new Map();
-export function drawNailDrawerPiece(ctx,piece,mark,atlas,w,h) {
+export function drawNailDrawerPiece(ctx,piece,mark,atlas,newAtlas,w,h) {
   const profile=piece.nailProfile;
   const n=piece.level || 0;
-  const key=[n,piece.index,profile.left,profile.right].join('/');
+  const key=[n,piece.index,profile.left,profile.right,profile.debris||'original'].join('/');
   if(!drawerTiles.has(key)) {
     if(drawerTiles.size>=64)drawerTiles.delete(drawerTiles.keys().next().value);
-    drawerTiles.set(key,specimen(atlas,mark,n,piece.index,profile.left,profile.right,1,false));
+    drawerTiles.set(key,specimen(atlas,newAtlas,mark,n,piece.index,profile.left,profile.right,1,profile.debris,false));
   }
   const data=drawerTiles.get(key),slope=profile.slope||0;
   const u0=-data.ox,v0=-data.oy,du=data.tile.width/data.density,dv=data.tile.height/data.density;
@@ -147,7 +169,7 @@ export function drawNailDrawerPiece(ctx,piece,mark,atlas,w,h) {
   ctx.drawImage(data.tile,u0,v0,du,dv);ctx.restore();
 }
 
-export function createNailField(canvas,stage,background,atlas,drawTool) {
+export function createNailField(canvas,stage,background,atlas,newAtlas,drawTool) {
   const ctx=canvas.getContext('2d');
   let width=0,height=0,dpr=0,scale=1,imageW=1,imageH=1,left=0,top=0,targets=[],pieces=[];
   let plate;
@@ -168,14 +190,17 @@ export function createNailField(canvas,stage,background,atlas,drawTool) {
       const rank=order.findIndex(item=>item.i===i);
       const a=rank<=0?rimStart:(order[rank-1].m.x+m.x)/2;
       const b=rank<0||rank===order.length-1?rimEnd:(m.x+order[rank+1].m.x)/2;
-      const coverage=rank<0?0:stage.rimCoverage;
+      // Loose threads, flakes and grains retain their own outlines. Only
+      // compressed wads carry rim dust until the densely packed final stage.
+      const packed=!m.debris || stage.id===10 || (stage.id>=7 && (m.debris==='wool'||m.debris==='earth'));
+      const coverage=rank<0||!packed?0:stage.rimCoverage;
       const extend=coverage===1?1.2*scale:0;
       const sx=Math.max(0,(m.x-a)*imageW*coverage+extend);
       const ex=Math.max(0,(b-m.x)*imageW*coverage+extend);
-      const spec=specimen(atlas,m,stage.id,i,sx,ex,scale);
+      const spec=specimen(atlas,newAtlas,m,stage.id,i,sx,ex,scale,m.debris);
       const slope=(nailRimAt(m.x+.005)-nailRimAt(m.x-.005))/.010*imageH/imageW;
       const determinant=m.dirY-slope*m.dirX;
-      return {...spec,m,slope,determinant,profile:{left:sx/scale,right:ex/scale,slope,dirY:m.dirY},
+      return {...spec,m,slope,determinant,profile:{left:sx/scale,right:ex/scale,slope,dirY:m.dirY,...(m.debris?{debris:m.debris}:{})},
         rootX:left+m.x*imageW,rootY:top+nailRimAt(m.x)*imageH,
         // Moving a tile by this distance leaves its very back clear of the rim.
         travel:spec.depth+5*scale};

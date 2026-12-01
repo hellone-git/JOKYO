@@ -25,6 +25,10 @@ const mouseCue = {
   pimple: '白いふくらみを長押しすると、芯が出て取れます。'
 };
 const materialName = {ear:'薄片', nail:'繊維', hair:'毛', pimple:'芯'};
+const nailNames = {
+  indigo:'靴下の糸', cotton:'綿の輪', keratin:'薄い角質', sand:'砂粒', earth:'土の塊', wool:'毛玉',
+  hangnail:'ささくれ', sheet:'薄い皮片', grime:'汚れ', crumb:'細かな粒'
+};
 
 function directionWord(x, y) {
   const directions = ['右','右下','下','左下','左','左上','上','右上'];
@@ -169,7 +173,7 @@ export async function startActivity({
   function label(index) {
     if(kind==='ear' && material(index)==='wet')return '耳垢';
     if(kind!=='nail')return materialName[kind];
-    return ({hangnail:'ささくれ',sheet:'薄い皮片',grime:'汚れ',crumb:'細かな粒'})[material(index)] || '繊維';
+    return nailNames[stage?.targets[index]?.debris || material(index)] || '繊維';
   }
   function available(index) {
     if(index<0 || index>=count || collected[index])return false;
@@ -274,12 +278,17 @@ export async function startActivity({
     const at=gripPoint(index), [left,right]=tool.padTips;
     const radius=art.targets[index].contactRadius || 10*tool.scale;
     const reach=radius+3*tool.scale, seam=2.7*tool.scale;
-    const d=Math.max(distance(left,at),distance(right,at));
+    // Both horizontal fingertip pads have height. A pore anywhere along the
+    // middle of that contact patch feels the same sideways pressure. Beyond
+    // either rounded end, contact and pressure fall off with distance.
+    const padHalfHeight=clamp(radius*.65+7*tool.scale,12*tool.scale,22*tool.scale);
+    const padDistance=tip=>Math.hypot(tip.x-at.x,Math.max(0,Math.abs(tip.y-at.y)-padHalfHeight));
+    const d=Math.max(padDistance(left),padDistance(right));
     // Sweeping an already closed pair over a pore does not squeeze it.
     // Approach on opposite sides first, then compress the visible pad tips.
     if(left.x<at.x-seam && right.x>at.x+seam && d<Math.max(34*tool.scale,reach*1.85))padsBraced=true;
     const opposed=left.x<=at.x+seam && right.x>=at.x-seam && left.x<=right.x+seam;
-    if(tool.gap<reach*.65 && (d>reach || !opposed))padsBraced=false;
+    if(right.x-left.x<reach*.65 && (d>reach || !opposed))padsBraced=false;
     if(!padsBraced || !opposed || d>reach)return null;
     return clamp((reach-d)/Math.max(.1,reach-seam));
   }
