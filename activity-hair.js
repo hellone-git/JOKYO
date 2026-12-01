@@ -2,6 +2,27 @@
 // jaw, while its length, taper and curl are fixed throughout a pull.
 const cellWidth=208, cellHeight=400, sourceRoot=370, sourceTip=12;
 const sourceLength=sourceRoot-sourceTip;
+const sleeveHeight=112;
+export const HAIR_RELEASE_MS=360;
+export const hairRootRatio=sleeveHeight/sourceLength;
+
+function smooth(t) {
+  const v=Math.min(1,Math.max(0,t));
+  return v*v*(3-2*v);
+}
+function skinReturn(age) {return Math.exp(-age/54)*Math.cos(age/36);}
+
+// The last visible point of the sleeve tracks the recoiling pore until it
+// slides clear. Carry then hands off to the actual jaw position.
+export function hairReleasePose(pop,now,freeX,freeY) {
+  const age=Math.max(0,now-pop.time);
+  const reveal=smooth(age/175), carry=smooth((age-175)/92);
+  const recoil=skinReturn(age);
+  const x=pop.dx*recoil+pop.exitX*reveal;
+  const y=pop.dy*recoil+pop.exitY*reveal;
+  return {x:x+(freeX-x)*carry,y:y+(freeY-y)*carry,reveal,
+    alpha:1-smooth((age-283)/77)};
+}
 const clamp=(n,a,b)=>Math.max(a,Math.min(b,n));
 const materials = {
   dark: {cell:0,width:15,spine:[0,-.003,0,-.002,-.005,-.010,-.015,-.021,-.028,-.033,-.039,-.041,-.041,-.039,-.032,-.019,0]},
@@ -40,21 +61,30 @@ export function hairHitDistance(mark,index,root,scale,tool) {
 
 // Both halves of the atlas share the same contact landmarks. The second row
 // is the optically softened silhouette used for the shadow on the skin.
-function stamp(ctx,image,mark,index,root,scale,showBulb,shadow) {
+function stamp(ctx,image,mark,index,root,scale,reveal,shadow) {
   const t=materials[mark.material], factor=scale*mark.h/sourceLength;
-  const height=showBulb?cellHeight:sourceRoot;
+
   ctx.save();
   ctx.translate(root.x,root.y);
   ctx.rotate(Math.atan2(mark.dirY,mark.dirX)+Math.PI/2);
   ctx.scale(index%2 ? -factor : factor, factor);
-  ctx.drawImage(image,t.cell*cellWidth,shadow?cellHeight:0,cellWidth,height,
-    -cellWidth/2,-sourceRoot,cellWidth,height);
+  const row=shadow?cellHeight:0;
+  ctx.drawImage(image,t.cell*cellWidth,row,cellWidth,sourceRoot,
+    -cellWidth/2,-sourceRoot,cellWidth,sourceRoot);
+  if (reveal>0) {
+    // Reveal the proximal sheath first and the milky club last. Matching
+    // source and destination crop ratios keeps the emerging section unscaled.
+    const width=clamp(t.width*3.6,70,120);
+    ctx.drawImage(image,7*cellWidth,row,cellWidth,cellHeight*reveal,
+      -width/2,-1,width,sleeveHeight*reveal);
+  }
   ctx.restore();
 }
 
 export function drawHairSpecimen(ctx,image,mark,index,width,height) {
-  const scale=height*.87/mark.h;
-  const root={x:0,y:height*.395};
+  const length=height*.94/(1+hairRootRatio);
+  const scale=length/mark.h;
+  const root={x:0,y:length-height*.47};
   const vertical={...mark,dirX:0,dirY:-1};
   ctx.save(); ctx.globalAlpha=.31;
   stamp(ctx,image,vertical,index,{x:.75,y:root.y+1.1},scale,true,true);
@@ -132,14 +162,14 @@ export function createHairField(photo,atlas,marks) {
   }
   function skin(ctx,i,root,scale,view,frame) {
     const a=frame.active?.index===i ? frame.active : null;
-    const pop=frame.recentPop?.index===i ? frame.recentPop : null;
+    const pop=frame.hairPops?.get(i);
     let shift, tension;
     if (a && !a.detached) {
       shift=activeShift(frame,i,root,scale,view);
       tension=clamp(a.tension ?? Math.hypot(shift.x,shift.y)/(12*scale),0,1);
     } else if(pop) {
       const age=Math.max(0,frame.time-pop.time);
-      const decay=Math.exp(-age/54)*Math.cos(age/36);
+      const decay=skinReturn(age);
       shift={x:pop.dx*decay,y:pop.dy*decay};
       tension=Math.abs(decay);
     } else return;
@@ -153,12 +183,18 @@ export function createHairField(photo,atlas,marks) {
   }
   function strand(ctx,i,root,scale,view,frame) {
     const a=frame.active?.index===i ? frame.active : null;
-    if (frame.collected?.[i] && !a?.detached) return;
-    const m=marks[i], shift=activeShift(frame,i,root,scale,view);
+    const pop=frame.hairPops?.get(i), released=pop?.released;
+    if (frame.collected?.[i] && !a?.detached && !released) return;
+    const m=marks[i], detached=Boolean(a?.detached||released);
+    const motion=pop && hairReleasePose(pop,frame.time,pop.freeX,pop.freeY);
+    const reveal=detached ? (motion?.reveal ?? 1) : 0;
+    const shift=released ? motion : activeShift(frame,i,root,scale,view);
     const visibleRoot={x:root.x+shift.x,y:root.y+shift.y};
-    const detached=Boolean(a?.detached), tension=clamp(a?.tension||0,0,1);
+    const tension=clamp(a?.tension||0,0,1);
+    ctx.save();
+    if(released)ctx.globalAlpha*=motion.alpha;
     if (!detached) pore(ctx,visibleRoot,m.w*scale*.43,tension,Math.atan2(m.dirY,m.dirX));
-    ctx.save(); ctx.globalAlpha=detached?.25:.42;
+    ctx.save(); ctx.globalAlpha*=detached?.25:.42;
     if (!detached) {
       // The root touches the skin. Only the raised end projects a longer shadow.
       const spread=(1.4+1.35*tension)*scale;
@@ -168,10 +204,11 @@ export function createHairField(photo,atlas,marks) {
       ctx.transform(1+shearX*x,shearY*x,shearX*y,1+shearY*y,0,0);
       stamp(ctx,atlas,m,i,{x:0,y:0},scale,false,true);
     } else {
-      stamp(ctx,atlas,m,i,{x:visibleRoot.x+2.8*scale,y:visibleRoot.y+3.6*scale},scale,true,true);
+      stamp(ctx,atlas,m,i,{x:visibleRoot.x+2.8*scale,y:visibleRoot.y+3.6*scale},scale,reveal,true);
     }
     ctx.restore();
-    stamp(ctx,atlas,m,i,visibleRoot,scale,detached,false);
+    stamp(ctx,atlas,m,i,visibleRoot,scale,reveal,false);
+    ctx.restore();
   }
   return {skin,strand};
 }

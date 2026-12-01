@@ -21,8 +21,9 @@ export function positionTool(kind, handles, model, previousAngle=model.angle) {
 export function positionPads(pads,model) {
   const [a,b]=pads, center=mid(a,b);
   const gap=Math.hypot(b.x-a.x,b.y-a.y);
-  const angle=gap>.5 ? Math.atan2(b.y-a.y,b.x-a.x)+Math.PI/2 : model.angle;
-  return {...model,...center,angle,gap,span:gap,handles:pads,jawTips:pads,padTips:pads,center};
+  // Each digit faces horizontally inward, irrespective of the line connecting
+  // its tip to the other digit. Their independent y positions can differ.
+  return {...model,...center,angle:Math.PI/2,gap,span:gap,handles:pads,jawTips:pads,padTips:pads,center};
 }
 
 export function getIdleTool(kind,width,height,target,leftHanded=false) {

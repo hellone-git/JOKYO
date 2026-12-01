@@ -1,3 +1,5 @@
+import {HAIR_RELEASE_MS, hairReleasePose} from './activity-hair.js';
+import {waxPeelProgress,waxExcursion,waxEdgePulse} from './activity-ear.js';
 import { createActivityArt } from './activity-art.js';
 import {getIdleTool, matchHandles, positionPads, positionTool, shiftTool} from './activity-tool.js';
 
@@ -38,7 +40,7 @@ function drawGuide(canvas, tool, direction, phase, mouse) {
   ctx.globalAlpha=clamp(Math.min(phase/.1,(1-phase)/.13))*.83;
   ctx.strokeStyle='#6c493a';ctx.fillStyle='rgba(255,248,230,.56)';ctx.lineWidth=1.5;
   for(const p of dots){
-    const amount=mouse?0:close*.53;
+    const amount=mouse?0:close*(tool.kind==='pimple'?.96:.53);
     const x=p.x+(target.x-p.x)*amount+direction.dirX*away;
     const y=p.y+(target.y-p.y)*amount+direction.dirY*away;
     ctx.beginPath();ctx.ellipse(x,y,8,11,-.2,0,2*Math.PI);ctx.fill();ctx.stroke();
@@ -76,8 +78,8 @@ export async function startActivity({
       pending.index < 0 || pending.index >= count)) pending = null;
   let disposed = false, paused = false, finished = false, dirty = false;
   let active=null, tool=null, binding=null, previousStatus, tap=null;
-  let recentPop=null;
-  let jawsClosed=false, mousePress=null;
+  const hairPops=new Map();
+  let jawsClosed=false, mousePress=null, padsBraced=true;
   const hasOverview=kind === 'pimple' && Boolean(stage) && typeof art.setFocus === 'function';
   let focusIndex=hasOverview ? (compatible && Number.isInteger(saved.selectedIndex) &&
     saved.selectedIndex>=0 && saved.selectedIndex<count && !collected[saved.selectedIndex] ? saved.selectedIndex : null) : 0;
@@ -118,7 +120,7 @@ export async function startActivity({
     onSave?.(snapshot, fragments);
   }
   function announceDone() {
-    if (finished || !collected.every(Boolean)) return;
+    if (finished || hairPops.size || !collected.every(Boolean)) return;
     finished = true;
     say('すべて取り終わりました。');
     onComplete?.();
@@ -187,11 +189,22 @@ export async function startActivity({
     return positionTool(kind,[plus(mid,nx*gap/2,ny*gap/2),plus(mid,-nx*gap/2,-ny*gap/2)],centered);
   }
   function setBinding(pickup=false) {
-    const touches=samples();
+    const touches=samples(), previous=binding;
     binding=null;
     ensureTool();
     if(!tool || !touches.length)return;
     const slots=matchHandles(touches,tool.handles);
+    if(kind==='pimple'){
+      // Once a pointer controls the left or right finger, keep that identity
+      // when contacts cross, merge or return with a new pointer ID.
+      for(const [i,p] of touches.entries()){
+        const old=previous?.touches.findIndex(t=>t.id===p.id) ?? -1;
+        if(old<0)continue;
+        slots[i]=previous.slots[old];
+        if(touches.length===2)slots[1-i]=1-slots[i];
+        break;
+      }
+    }
     // Only a new pickup repositions the instrument. Align both metal rails
     // exactly to the measured touches, including a slightly off-center landing.
     if(kind!=='pimple' && !active && touches.length===2 && pickup) {
@@ -220,51 +233,29 @@ export async function startActivity({
       }
       return;
     }
-    if(current.length===1) {
+    if(current.length===1 && kind!=='pimple') {
       if(binding.moveSingle)tool=shiftTool(base,p.x-u.x,p.y-u.y);
       return;
     }
-    const q=current[1],v=touches[1];
-    if(kind!=='pimple') {
-      const hs=base.handles.slice();
-      current.forEach((t,i)=>hs[slots[i]]=plus(base.handles[slots[i]],t.x-touches[i].x,t.y-touches[i].y));
-      tool=positionTool(kind,hs,base,tool.angle);
-      return;
-    }
-    // Map changes in each touch relative to touchdown; the initial distance
-    // and absolute position of the two real fingers never set pad pressure.
-    const before=midpoint(u,v),after=midpoint(p,q);
-    const padA=base.padTips[slots[0]],padB=base.padTips[slots[1]];
-    const rotation=Math.atan2(padB.y-padA.y,padB.x-padA.x)-Math.atan2(v.y-u.y,v.x-u.x);
-    const cos=Math.cos(rotation),sin=Math.sin(rotation);
-    // Compact starts leave little physical travel before the digitizer merges.
-    // Calibrate inward travel only; raw distance never initiates a squeeze.
-    const gain=clamp((base.gap-2.4*base.scale)/Math.max(3,distance(u,v)-8),1,8);
-    const axisX=Math.sin(base.angle),axisY=-Math.cos(base.angle);
-    const center=plus(base.center,after.x-before.x,after.y-before.y);
-    const hs=base.handles.slice();
-    current.forEach((t,i)=>{
-      const dx=t.x-after.x-(touches[i].x-before.x),dy=t.y-after.y-(touches[i].y-before.y);
-      const vx=cos*dx-sin*dy,vy=sin*dx+cos*dy;
-      const along=vx*axisX+vy*axisY;
-      const boost=(slots[i]===0?along>0:along<0)?(gain-1)*along:0;
-      hs[slots[i]]=plus(base.padTips[slots[i]],center.x-base.center.x+vx+boost*axisX,center.y-base.center.y+vy+boost*axisY);
+    const handles=base.handles.slice();
+    current.forEach((touch,i)=>{
+      const slot=slots[i];
+      handles[slot]=plus(base.handles[slot],touch.x-touches[i].x,touch.y-touches[i].y);
     });
-    // Finger pads meet instead of passing through one another and swapping sides.
-    const ax=Math.sin(base.angle),ay=-Math.cos(base.angle);
-    if((hs[1].x-hs[0].x)*ax+(hs[1].y-hs[0].y)*ay<1.4){
-      hs[0]=plus(center,-ax*.7,-ay*.7);hs[1]=plus(center,ax*.7,ay*.7);
-    }
-    tool=positionPads(hs,base);
+    tool=kind==='pimple' ? positionPads(handles,base) : positionTool(kind,handles,base,tool.angle);
   }
   function pressContact(index) {
-    const at=gripPoint(index);
+    const at=gripPoint(index), [left,right]=tool.padTips;
     const radius=art.targets[index].contactRadius || 10*tool.scale;
-    const reach=radius+3*tool.scale;
-    const d=Math.max(...tool.padTips.map(p=>distance(p,at)));
-    // Both edges of the displayed pads need to contact the same whitehead.
-    // Translating a closed pair across other skin produces no pressure.
-    return d>reach ? null : clamp((reach-d)/Math.max(.1,reach-2.7*tool.scale));
+    const reach=radius+3*tool.scale, seam=2.7*tool.scale;
+    const d=Math.max(distance(left,at),distance(right,at));
+    // Sweeping an already closed pair over a pore does not squeeze it.
+    // Approach on opposite sides first, then compress the visible pad tips.
+    if(left.x<at.x-seam && right.x>at.x+seam && d<Math.max(34*tool.scale,reach*1.85))padsBraced=true;
+    const opposed=left.x<=at.x+seam && right.x>=at.x-seam && left.x<=right.x+seam;
+    if(tool.gap<reach*.65 && (d>reach || !opposed))padsBraced=false;
+    if(!padsBraced || !opposed || d>reach)return null;
+    return clamp((reach-d)/Math.max(.1,reach-seam));
   }
   function markProgress(index, next) {
     if (next <= progress[index]) return;
@@ -280,11 +271,25 @@ export async function startActivity({
     const ratio=length ? limit*(-Math.expm1(-length/(limit*1.08)))/length : 0;
     return {x:dx*ratio,y:dy*ratio};
   }
+  function attachedWaxTip(g,progress) {
+    const dx=g.point.x-g.start.x,dy=g.point.y-g.start.y;
+    const delta=waxExcursion(stage?.targets[g.index]||{},g.base,progress,dx,dy,tool.scale);
+    return plus(g.start,delta.x,delta.y);
+  }
   function detach(brokenEdge = false) {
     const index = active.index;
     if(kind==='hair'){
       const shift=hairExcursion();
-      recentPop={index,time:performance.now(),dx:shift.x,dy:shift.y};
+      const target=art.targets[index];
+      hairPops.set(index,{time:performance.now(),dx:shift.x,dy:shift.y,
+        exitX:target.dirX*target.rootLength,exitY:target.dirY*target.rootLength,
+        freeX:active.point.x-active.start.x,freeY:active.point.y-active.start.y,released:false});
+    }
+    if(kind==='ear'){
+      const releaseTip=attachedWaxTip(active,brokenEdge?progress[index]:1);
+      // Preserve the physical grip at separation. Later finger motion carries
+      // the fully detached piece one-for-one, with no jump or elastic rebound.
+      active.waxCarry={x:releaseTip.x-active.point.x,y:releaseTip.y-active.point.y};
     }
     active.detached = true;
     if (brokenEdge) {
@@ -299,7 +304,7 @@ export async function startActivity({
     if(kind==='nail' && art.specimenProfile)pending.nailProfile=art.specimenProfile(index);
     dirty = true;
     save();
-    fx('break', kind === 'ear' ? 9 : 13);
+    fx('break',kind==='ear'&&material(index)!=='wet'?9:13);
     say(brokenEdge ? '薄い縁が欠けました。指を離すと、残りをつまみ直せます。'
       : label(index)+'が取れました。指を離すと引き出しに入ります。');
   }
@@ -308,17 +313,22 @@ export async function startActivity({
     const t=art.targets[index], anchor=gripPoint(index);
     active={index,point:{...start},start,base:progress[index],pressed:progress[index]>=PRESS_PHASE,
       gripOffset:{x:start.x-anchor.x,y:start.y-anchor.y},tension:0,
-      liftStart:{...start},liftBase:Math.max(progress[index],PRESS_PHASE),lastPulse:now,detached:false,
+      liftStart:{...start},liftBase:Math.max(progress[index],PRESS_PHASE),detached:false,
       variant:kind==='ear' && chipped[index]?'remainder':undefined};
     fx('catch',kind==='hair'?0:5);
-    if(kind==='pimple' && mousePress && active.pressed)mousePress.liftAt={x:mousePress.x,y:mousePress.y};
+    if(kind==='pimple'){
+      active.coreGrip={...start};
+      active.regrip=false;
+      if(mousePress && active.pressed)mousePress.liftAt={x:mousePress.x,y:mousePress.y};
+    }
     if(kind==='pimple')say(active.pressed?'芯を挟んだまま、少しずらしてください。':'指を寄せると、白い芯が出てきます。');
     else say(label(index)+'をつまみました。'+directionWord(t.dirX,t.dirY)+'へ引いてください。');
   }
-  function squeeze() {
+  function squeeze(closing) {
     const g=active, touchPress=pressContact(g.index);
+    g.padPressure=(mousePress || contacts.size===2) ? (touchPress ?? 0) : 0;
     if(!g.pressed){
-      if(touchPress===null)return;
+      if(touchPress===null || !closing || (!mousePress && contacts.size<2))return;
       const resistance=clamp(stage?.targets[g.index]?.resistance || 1,.55,1.8);
       const pressure=clamp(touchPress**resistance);
       markProgress(g.index,PRESS_PHASE*pressure);
@@ -333,13 +343,23 @@ export async function startActivity({
       fx('drag',6);
       say('芯が出ました。挟んだまま、少しずらしてください。');
     }
+    // A missing contact freezes only its photograph. Keep the exposed core
+    // in place until both displayed finger pads hold that same point again.
+    const holdRadius=Math.max(9*tool.scale,(art.targets[g.index].contactRadius || 0)*.72);
+    if(!mousePress && contacts.size<2){g.regrip=true;return;}
+    if(tool.gap>holdRadius*2 || tool.padTips[0].x>tool.padTips[1].x+2.7*tool.scale)return;
+    if(g.regrip){
+      if(tool.padTips.some(tip=>distance(tip,g.coreGrip)>holdRadius))return;
+      g.regrip=false;g.liftStart={...g.point};g.liftBase=progress[g.index];
+    }
+    g.coreGrip={...g.point};
     const shift=distance(g.point,g.liftStart);
     const next=g.liftBase+(1-PRESS_PHASE)*shift/(35*tool.scale);
     if(next>=1)detach();
     else markProgress(g.index,next);
   }
 
-  function pull(now) {
+  function pull() {
     const g=active, t=art.targets[g.index];
     const dx=g.point.x-g.start.x, dy=g.point.y-g.start.y;
     const along=dx*t.dirX+dy*t.dirY, side=Math.abs(dx*t.dirY-dy*t.dirX);
@@ -356,12 +376,7 @@ export async function startActivity({
         detach(true);
         return;
       }
-      const alignment=outward/(Math.hypot(dx,dy)||1);
-      const needed=(wet?57:47)*scale;
-      next=g.base+outward*(.74+.26*alignment)/needed;
-      // A tangential drag can shear a brittle lip, but the adhesion to the canal
-      // wall releases only with an outward component in its local normal cone.
-      if(next>=1 && (alignment<.62 || outward<2*scale))next=Math.max(g.base,.965);
+      next=waxPeelProgress(meta,g.base,outward,side,scale);
     } else if (kind === 'nail') {
       // Tension starts on the painted, exposed section. The hidden length
       // feeds out continuously, including when the grasp is slightly oblique.
@@ -382,24 +397,23 @@ export async function startActivity({
     if (next >= 1) { detach(); return; }
     const before=progress[g.index];
     markProgress(g.index, next);
-    if (kind === 'ear' && progress[g.index] - before > .002 && now-g.lastPulse > 104) {
-      g.lastPulse = now;
-      buzz(5);
+    if (kind==='ear' && waxEdgePulse(meta.material==='wet',before,progress[g.index])) {
+      fx('drag',meta.material==='wet'?8:5);
     }
   }
-  function advance(now) {
+  function advance(now,closing) {
     if(!active)return;
     active.point={x:tool.x,y:tool.y};
     if(!active.detached) {
       if(kind==='pimple'){
         const wasPressed=active.pressed;
-        squeeze();
+        squeeze(closing);
         if(mousePress && !wasPressed && active.pressed && !active.detached){
           // A single fast drag can contain both the press and the extraction.
-          moveTool(now);active.point={x:tool.x,y:tool.y};squeeze();
+          moveTool(now);active.point={x:tool.x,y:tool.y};squeeze(closing);
         }
       }
-      else pull(now);
+      else pull();
     }
     if(dirty){
       const wait=100-(now-lastWrite);
@@ -409,11 +423,19 @@ export async function startActivity({
   }
   function update(now=performance.now()) {
     if(paused||disposed||finished||!contacts.size||!binding)return;
+    const priorPads=tool?.padTips;
     moveTool(now);
     const touches=samples(), mouse=touches[0]?.mouse;
+    // Opening or translating horizontally cannot newly express the core.
+    // A real converging movement of the displayed, opposed tips is required.
+    const closing=priorPads && (priorPads[1].x-priorPads[0].x)-
+      (tool.padTips[1].x-tool.padTips[0].x)>.00001;
     if(!active && tool) {
       if(kind==='pimple') {
-        if((mousePress || touches.length===2) && focusIndex!==null && available(focusIndex) && pressContact(focusIndex)!==null)begin(focusIndex,now);
+        if(focusIndex!==null && available(focusIndex)){
+          const compression=pressContact(focusIndex);
+          if((mousePress || touches.length===2) && compression!==null && (closing || progress[focusIndex]>=PRESS_PHASE))begin(focusIndex,now);
+        }
       } else {
         if(tool.gap>3.8*tool.scale)jawsClosed=false;
         if((mouse || touches.length===2) && !jawsClosed && tool.gap<=1.4*tool.scale){
@@ -429,7 +451,7 @@ export async function startActivity({
       const bite=(kind==='hair'?.5:1.3)*tool.scale, nx=-Math.sin(tool.angle),ny=Math.cos(tool.angle);
       tool={...tool,gap:bite,jawTips:[plus(tool,nx*bite/2,ny*bite/2),plus(tool,-nx*bite/2,-ny*bite/2)]};
     }
-    advance(now);
+    advance(now,closing);
     requestPaint();
   }
   function focus(index,persist=true) {
@@ -441,6 +463,16 @@ export async function startActivity({
   }
   function release() {
     const hadDetached=Boolean(pending), chipOnly=pending?.variant==='chip';
+    if(kind==='ear' && active && tool){
+      const held=active.waxCarry?plus(tool,active.waxCarry.x,active.waxCarry.y):attachedWaxTip(active,progress[active.index]);
+      tool=shiftTool(tool,held.x-tool.x,held.y-tool.y);
+    }
+    const pop=active?.detached && hairPops.get(active.index);
+    if(pop){
+      pop.released=true;
+      pop.freeX=active.point.x-active.start.x;
+      pop.freeY=active.point.y-active.start.y;
+    }
     settle();active=null;binding=null;mousePress=null;jawsClosed=false;
     if(hadDetached && hasOverview)focus(null);
     else if(kind==='pimple'){tool=null;ensureTool();}
@@ -496,6 +528,7 @@ export async function startActivity({
     }
     ensureTool();if(!tool)return;
     if(guide){guide=false;onGuideSeen?.();}
+    if(kind==='pimple' && touches.length===1)padsBraced=true;
     if(p.mouse && kind==='pimple') {
       const hit=distance(p,gripPoint(focusIndex))<=Math.max(25,tool.scale*25) ||
         tool.padTips.some(t=>distance(p,t)<=18*tool.scale);
@@ -534,7 +567,10 @@ export async function startActivity({
     contacts.delete(e.pointerId);
     // Rebase on the exact rendered pose when a touchscreen merges, restores,
     // or reassigns one contact; the remaining material never jumps to that finger.
-    if(contacts.size){setBinding(false);requestPaint();}
+    if(contacts.size){
+      if(kind==='pimple' && active?.pressed && !active.detached)active.regrip=true;
+      setBinding(false);requestPaint();
+    }
     else release();
   }
   function resize() {
@@ -543,7 +579,13 @@ export async function startActivity({
     const changed=next.width!==rect.width||next.height!==rect.height||next.left!==rect.left||next.top!==rect.top;
     if(changed){
       const sx=next.width/(rect.width||next.width),sy=next.height/(rect.height||next.height);
-      if(active)for(const p of [active.point,active.start,active.liftStart,active.gripOffset]){p.x*=sx;p.y*=sy;}
+      if(active){
+        for(const p of [active.point,active.start,active.liftStart,active.gripOffset]){p.x*=sx;p.y*=sy;}
+        if(active.waxCarry){active.waxCarry.x*=sx;active.waxCarry.y*=sy;}
+      }
+      for(const pop of hairPops.values()){
+        pop.dx*=sx;pop.dy*=sy;pop.exitX*=sx;pop.exitY*=sy;pop.freeX*=sx;pop.freeY*=sy;
+      }
       if(tool){
         const hs=tool.handles.map(p=>({x:p.x*sx,y:p.y*sy}));
         if(kind==='pimple')tool=positionPads(hs,tool);
@@ -566,20 +608,28 @@ export async function startActivity({
     ensureTool();
     let held=null, visibleTool=tool;
     if(g){
-      if(kind==='hair' && !g.detached){
-        const shift=hairExcursion(), x=g.start.x+shift.x, y=g.start.y+shift.y;
+      if(kind==='hair' && (!g.detached || hairPops.has(g.index))){
+        const pop=hairPops.get(g.index);
+        const shift=pop ? hairReleasePose(pop,now,tool.x-g.start.x,tool.y-g.start.y) : hairExcursion();
+        const x=g.start.x+shift.x, y=g.start.y+shift.y;
         visibleTool={...tool,x,y,jawTips:tool.jawTips.map(p=>plus(p,x-tool.x,y-tool.y))};
+      }
+      if(kind==='ear'){
+        const contact=g.detached?plus(tool,g.waxCarry.x,g.waxCarry.y):attachedWaxTip(g,progress[g.index]);
+        visibleTool={...tool,...contact,jawTips:tool.jawTips.map(p=>plus(p,contact.x-tool.x,contact.y-tool.y))};
       }
       const t=art.targets[g.index],x=visibleTool.x/rect.width,y=visibleTool.y/rect.height;
       const exposure=clamp(progress[g.index]/PRESS_PHASE);
-      held={index:g.index,x,y,dx:x-t.x,dy:y-t.y,grip:kind==='pimple'?exposure:1,
+      held={index:g.index,x,y,dx:x-t.x,dy:y-t.y,grip:kind==='pimple'?(g.padPressure||0):1,
+        coreX:g.coreGrip?.x,coreY:g.coreGrip?.y,
         startX:g.start.x/rect.width,startY:g.start.y/rect.height,gripOffset:g.gripOffset,base:g.base,
         inputX:g.point.x/rect.width,inputY:g.point.y/rect.height,tension:g.tension,
         exposed:exposure,detached:g.detached,variant:g.variant};
     }
-    if(recentPop && now-recentPop.time>260)recentPop=null;
-    art.draw({progress,collected,chipped,active:held,tool:visibleTool,recentPop,focusIndex,leftHanded,time:now});
-    if(recentPop)requestPaint();
+    for(const [index,pop] of hairPops)if(now-pop.time>=HAIR_RELEASE_MS)hairPops.delete(index);
+    art.draw({progress,collected,chipped,active:held,tool:visibleTool,hairPops,focusIndex,leftHanded,time:now});
+    if(hairPops.size)requestPaint();
+    else if(kind==='hair')announceDone();
     const elapsed=now-guideStart;
     if(guide && !finished && elapsed<6100 && tool){
       const i=firstTarget();

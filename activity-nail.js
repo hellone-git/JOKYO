@@ -147,6 +147,7 @@ export function drawNailDrawerPiece(ctx,piece,mark,atlas,w,h) {
 export function createNailField(canvas,stage,background,atlas,drawTool) {
   const ctx=canvas.getContext('2d');
   let width=0,height=0,dpr=0,scale=1,imageW=1,imageH=1,left=0,top=0,targets=[],pieces=[];
+  let plate;
   const order=stage.targets.map((m,i)=>({m,i})).filter(({m})=>m.coveredBy==null).sort((a,b)=>a.m.x-b.m.x);
   function resize() {
     const w=Math.max(1,canvas.clientWidth), h=Math.max(1,canvas.clientHeight);
@@ -175,8 +176,36 @@ export function createNailField(canvas,stage,background,atlas,drawTool) {
         travel:spec.depth+5*scale};
     });
     targets=pieces.map(p=>({x:p.rootX/w,y:p.rootY/h,dirX:p.m.dirX,dirY:p.m.dirY,contactRadius:5.5*scale}));
+    plate=makePlate();
   }
   const rimScreenY=x=>top+nailRimAt((x-left)/imageW)*imageH;
+  function makePlate() {
+    // Subsurface detail loses sharpness in the keratin. Sample only the
+    // distal patch at a lower resolution; the surface photo stays sharp.
+    const sampling=.68/scale, inset=.012;
+    const x=left+(rimStart-inset)*imageW, right=left+(rimEnd+inset)*imageW;
+    const y=top+Math.min(...rimY)*imageH-70*scale, bottom=top+Math.max(...rimY)*imageH+2*scale;
+    const buffer=document.createElement('canvas'), mask=document.createElement('canvas');
+    mask.width=buffer.width=Math.ceil((right-x)*sampling);
+    mask.height=buffer.height=Math.ceil((bottom-y)*sampling);
+    const surface=mask.getContext('2d'), opacity=surface.createImageData(mask.width,mask.height);
+    for(let col=0;col<mask.width;col++) {
+      const px=x+(col+.5)/sampling, rim=rimScreenY(px);
+      const sourceX=(px-left)/imageW;
+      // At the lateral folds the surrounding skin obscures the nail.
+      const side=clamp(Math.min(sourceX-rimStart,rimEnd-sourceX)/.016,0,1);
+      for(let row=0;row<mask.height;row++) {
+        const depth=(rim-y-(row+.5)/sampling)/scale;
+        if(depth<0||depth>68)continue;
+        // The free edge transmits more of the compacted dust. The pink bed
+        // and the thickness of the nail progressively obscure deeper fibres.
+        const transmission=.43*Math.exp(-depth/28)*clamp((68-depth)/14,0,1)*side;
+        opacity.data[4*(row*mask.width+col)+3]=Math.round(255*transmission);
+      }
+    }
+    surface.putImageData(opacity,0,0);
+    return {buffer,ctx:buffer.getContext('2d'),mask,sampling,x,y};
+  }
   function origin(p,progress) {
     return {x:p.rootX+p.m.dirX*p.travel*progress,y:p.rootY+p.m.dirY*p.travel*progress};
   }
@@ -191,8 +220,9 @@ export function createNailField(canvas,stage,background,atlas,drawTool) {
   }
   function hitDistance(i,tool,progress=0) {
     resize();const p=pieces[i],o=origin(p,progress),tol=targets[i].contactRadius;
-    // Clip the hit map with the identical silhouette used to draw the photo.
-    // Search the actual cutout rather than assuming an opaque rectangle.
+    if(tool.y<rimScreenY(tool.x)-.5*scale)return Infinity;
+    // Only protruding fibres can meet the jaws, even when the buried part is
+    // visible through the nail. Probe the actual material alpha at its rim.
     let d=Infinity;
     const sample=Math.min(.9,scale),steps=Math.ceil(tol/sample);
     for(let j=-steps;j<=steps;j++)for(let k=-steps;k<=steps;k++) {
@@ -216,17 +246,26 @@ export function createNailField(canvas,stage,background,atlas,drawTool) {
         ctx.drawImage(background,0,0,imageW,imageH);ctx.restore();
       }
   }
-  function clipSkin() {
+  function clipAtRim(skinSide) {
     ctx.beginPath();ctx.moveTo(0,rimScreenY(0));
     rimY.forEach((y,i)=>ctx.lineTo(left+(rimStart+i*step)*imageW,top+y*imageH));
-    ctx.lineTo(width,rimScreenY(width));ctx.lineTo(width,height);ctx.lineTo(0,height);ctx.closePath();ctx.clip();
+    const end=skinSide?height:0;
+    ctx.lineTo(width,rimScreenY(width));ctx.lineTo(width,end);ctx.lineTo(0,end);ctx.closePath();ctx.clip();
+  }
+  function paintTile(p,o,destination) {
+    destination.save();
+    destination.transform(1,p.slope,p.m.dirX,p.m.dirY,o.x,o.y);
+    destination.drawImage(p.tile,-p.ox,-p.oy,p.tile.width/p.density,p.tile.height/p.density);
+    destination.restore();
   }
   function draw(frame={}) {
     resize();ctx.setTransform(dpr,0,0,dpr,0,0);drawBackground();
-    const paint=(p,i)=>{
+    const attached=[];
+    let lifted=null;
+    for(const [i,p] of pieces.entries()) {
       const active=frame.active?.index===i?frame.active:null;
-      if(frame.collected?.[i]&&!active?.detached)return;
-      if(p.m.coveredBy!=null&&!frame.collected?.[p.m.coveredBy])return;
+      if(frame.collected?.[i]&&!active?.detached)continue;
+      if(p.m.coveredBy!=null&&!frame.collected?.[p.m.coveredBy])continue;
       const o=origin(p,frame.progress?.[i]||0);
       if(active&&frame.tool&&Number.isFinite(active.startX)&&Number.isFinite(active.base)) {
         // Preserve the point of contact when the jaws close off-center on a wide plug.
@@ -234,13 +273,26 @@ export function createNailField(canvas,stage,background,atlas,drawTool) {
         o.x=atGrip.x+frame.tool.x-active.startX*width;
         o.y=atGrip.y+frame.tool.y-active.startY*height;
       }
-      ctx.save();if(!active?.detached)clipSkin();
-      ctx.transform(1,p.slope,p.m.dirX,p.m.dirY,o.x,o.y);
-      ctx.drawImage(p.tile,-p.ox,-p.oy,p.tile.width/p.density,p.tile.height/p.density);
+      if(active)lifted={p,o,detached:active.detached};
+      else attached.push({p,o});
+    }
+    if(lifted&&!lifted.detached)attached.push(lifted);
+    if(attached.length) {
+      const {buffer,ctx:under,mask,sampling,x,y}=plate;
+      under.setTransform(1,0,0,1,0,0);under.clearRect(0,0,buffer.width,buffer.height);
+      under.setTransform(sampling,0,0,sampling,-x*sampling,-y*sampling);
+      for(const {p,o} of attached)paintTile(p,o,under);
+      under.setTransform(1,0,0,1,0,0);under.globalCompositeOperation='destination-in';
+      under.drawImage(mask,0,0);under.globalCompositeOperation='source-over';
+      ctx.save();clipAtRim(false);
+      ctx.globalCompositeOperation='multiply';
+      ctx.drawImage(buffer,x,y,buffer.width/sampling,buffer.height/sampling);
       ctx.restore();
-    };
-    for(let i=0;i<pieces.length;i++)if(i!==frame.active?.index)paint(pieces[i],i);
-    if(frame.active)paint(pieces[frame.active.index],frame.active.index);
+      ctx.save();clipAtRim(true);
+      for(const {p,o} of attached)paintTile(p,o,ctx);
+      ctx.restore();
+    }
+    if(lifted?.detached)paintTile(lifted.p,lifted.o,ctx);
     if(frame.tool)drawTool(ctx,frame.tool,'nail');
   }
   resize();

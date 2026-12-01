@@ -1,11 +1,10 @@
 import { createNailField, drawNailDrawerPiece, legacyNailStage } from './activity-nail.js';
-import {createHairField, drawHairSpecimen, hairHitDistance, hairPoint} from './activity-hair.js';
-import { waxPose, waxHitDistance } from './activity-ear.js';
+import {createHairField, drawHairSpecimen, hairHitDistance, hairPoint, hairRootRatio} from './activity-hair.js';
+import { waxPose, waxHitDistance, waxLift, drawWaxContact } from './activity-ear.js';
 import { drawActivityTool } from './activity-tool.js';
 import { ACTIVITY_STAGES } from './activity-stages.js';
 
 const clamp = (n, min, max) => Math.max(min, Math.min(max, n));
-const halfPi = Math.PI / 2;
 const assets = new Map();
 
 // u, v are landmarks on the uncropped photographs used for legacy sessions.
@@ -299,7 +298,7 @@ export async function createActivityArt(kind,canvas,stage) {
     sizing=clamp(Math.min(w,h)/380,.72,1.75);
     targets=scene.marks.map(m=>({
       x:(left+m.u*imageW)/width, y:(top+m.v*imageH)/height,
-      dirX:m.dirX, dirY:m.dirY, hitRadius:clamp(30*sizing,26,38),
+      dirX:m.dirX, dirY:m.dirY, rootLength:hair?m.h*sizing*hairRootRatio:0, hitRadius:clamp(30*sizing,26,38),
       contactRadius:clamp((kind==='hair'?3.3:kind==='ear'?Math.min(m.h*.40,7):7)*sizing,2.7,10)
     }));
   }
@@ -311,7 +310,7 @@ export async function createActivityArt(kind,canvas,stage) {
       const point=hairPoint(m,i,{x:root.x*width,y:root.y*height},sizing,.73);
       return {x:point.x/width,y:point.y/height};
     }
-    const tip=kind==='ear'?(stage?m.h*.25+6*progress:3+7*progress):0;
+    const tip=kind==='ear'?((stage?m.h*.25:3)+waxLift(m)*progress):0;
     const seamOffset=kind==='ear'&&chipped?-.13*m.w*sizing:0;
     return {x:root.x+(tip*sizing*root.dirX+seamOffset*Math.cos(m.angle||0))/width,
       y:root.y+(tip*sizing*root.dirY+seamOffset*Math.sin(m.angle||0))/height};
@@ -328,11 +327,9 @@ export async function createActivityArt(kind,canvas,stage) {
   }
   function earOnSkin(i,m,x,y,p,chipped,held) {
     const pose=waxPose(m,sizing,x,y,p,held);
-    const lift=p*4*sizing;
-    ctx.save();ctx.translate(pose.x,pose.y+.9+lift*.54);ctx.rotate(pose.angle);
-    ctx.scale(pose.width*(chipped?.43:.55),pose.height*.51);
-    ellipse(ctx,0,0,1,1,radial(ctx,0,0,1,[[0,'rgba(72,39,18,.53)'],[.62,'rgba(80,43,16,.20)'],[1,'rgba(89,54,31,0)']]));
-    ctx.restore();
+    const rest=getGripPoint(i,0,chipped);
+    const attached=waxPose(m,sizing,rest.x*width,rest.y*height,0);
+    drawWaxContact(ctx,m,attached,pose,p,sizing,chipped);
     pieceAt(i,pose.x,pose.y,pose.width,pose.height,pose.angle,chipped?'remainder':undefined);
   }
   function hitDistance(i,tip,p=0,chipped=false) {
@@ -381,7 +378,7 @@ export async function createActivityArt(kind,canvas,stage) {
       const pressure=clamp(a?.grip||0,0,1),exposed=clamp(a?.exposed??p,0,1);
       if(pressure||p)skinShift(i,rx,ry,0,-2*u*pressure,1-.16*pressure,1+.10*pressure);
       pressBump(ctx,rx,ry,m.w*u,pressure,exposed);
-      if(exposed>.055)pieceAt(i,ex,ey,(5+exposed*4)*u,(3+exposed*13)*u,-.13);
+      if(exposed>.055)pieceAt(i,a?.coreX??ex,a?.coreY??ey,(5+exposed*4)*u,(3+exposed*13)*u,-.13);
     }
   }
   function draw(frame={}) {
@@ -403,24 +400,22 @@ export async function createActivityArt(kind,canvas,stage) {
     if(hair){
       const view={width,height,zoom};
       const root=i=>({x:targets[i].x*width,y:targets[i].y*height});
-      const active=frame.active?.index, released=frame.recentPop?.index;
-      if(targets[released] && released!==active)hair.skin(ctx,released,root(released),sizing,view,frame);
+      const active=frame.active?.index;
+      for(const released of frame.hairPops?.keys() || []) {
+        if(released!==active)hair.skin(ctx,released,root(released),sizing,view,frame);
+      }
       if(targets[active])hair.skin(ctx,active,root(active),sizing,view,frame);
       for(let i=0;i<targets.length;i++)hair.strand(ctx,i,root(i),sizing,view,frame);
     }else for(let i=0;i<targets.length;i++)renderTarget(i,frame);
     const tool=frame.tool;
     if(!tool)return;
     if(kind==='pimple') {
-      const x=tool.x,y=tool.y,angle=tool.angle??Math.PI/2,tilt=angle-halfPi;
-      const axisX=Math.cos(tilt),axisY=Math.sin(tilt),gap=tool.gap;
-      ctx.save();ctx.translate(x,y);ctx.rotate(tilt);
       fingertips.forEach((pad,i)=>{
-        const ux=pad.side*axisX,uy=pad.side*axisY;
-        const farX=ux<0?-x:width-x,farY=uy<0?-y:height-y;
-        ctx.save();ctx.translate(pad.side*gap*.5,0);
-        fingertip(ctx,pads[i],pad,farX*ux+farY*uy-gap*.5,sizing);ctx.restore();
+        const p=tool.padTips[i];
+        ctx.save();ctx.translate(p.x,p.y);
+        fingertip(ctx,pads[i],pad,width,sizing);
+        ctx.restore();
       });
-      ctx.restore();
     }else drawActivityTool(ctx,tool,kind);
   }
   resize();

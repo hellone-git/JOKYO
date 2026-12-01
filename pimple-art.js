@@ -34,23 +34,20 @@ function facePatch(photo,mark) {
 // The opaque leading pixel of each photograph is its actual contact point.
 // The cutouts have different aspect ratios and a little transparent padding.
 const digits = [
-  {x:2142/2172,y:359/724,side:-1,width:500},
-  {x:29/2048,y:371.5/768,side:1,width:675}
+  {x:2142/2172,y:359/724,width:500},
+  {x:29/2048,y:371.5/768,width:675}
 ];
 
-function drawPads(ctx,photos,pads,angle,scale,width,height) {
-  const ux = Math.cos(angle), uy = Math.sin(angle);
+function drawPads(ctx,photos,pads,scale,width) {
   photos.forEach((image,i) => {
-    const p = pads[i], digit = digits[i];
-    const dx = ux*digit.side, dy = uy*digit.side;
-    const xEdge = dx < 0 ? 0 : width;
-    const yEdge = dy < 0 ? 0 : height;
-    const reach = Math.min(Math.abs(dx) > .001 ? (xEdge-p.x)/dx : Infinity,
-      Math.abs(dy) > .001 ? (yEdge-p.y)/dy : Infinity);
-    const length = Math.max(digit.width*scale,(reach+10)/(i ? 1-digit.x : digit.x));
-    const thickness = length * image.naturalHeight/image.naturalWidth;
+    const p=pads[i],digit=digits[i];
+    // The fingertip stays at its own tracked point; the photographed finger
+    // keeps both its size and its horizontal axis throughout the gesture.
+    const covered=i?1-digit.x:digit.x;
+    const length=Math.max(digit.width*scale,(width+10)/covered);
+    const thickness=length*image.naturalHeight/image.naturalWidth;
     ctx.save();
-    ctx.translate(p.x,p.y); ctx.rotate(angle);
+    ctx.translate(p.x,p.y);
     ctx.shadowColor = 'rgba(67,39,32,.23)';
     ctx.shadowBlur = 3*scale; ctx.shadowOffsetX = .6*scale; ctx.shadowOffsetY = 2.5*scale;
     ctx.drawImage(image,-digit.x*length,-digit.y*thickness,length,thickness);
@@ -125,10 +122,10 @@ export async function createPimpleArt(canvas,stage) {
     const next=Number.isInteger(value) && stage.targets[value] ? value : null;
     if (focus!==next) {focus=next; layout(true);}
   }
-  function drawBump(i,x,y,scale,press,angle) {
+  function drawBump(i,x,y,scale,press) {
     ctx.save(); ctx.translate(x,y);
     if (press>0) {
-      ctx.rotate(angle); ctx.scale(1-.15*press,1+.08*press);ctx.rotate(-angle);
+      ctx.scale(1-.15*press,1+.08*press);
       const side=patches[i].width*scale;
       ctx.drawImage(patches[i],-side/2,-side/2,side,side);
     }
@@ -150,7 +147,6 @@ export async function createPimpleArt(canvas,stage) {
     ctx.fillStyle='#585350';ctx.fillRect(0,0,w,h);
     ctx.drawImage(face,camera.x,camera.y,sw*camera.scale,sh*camera.scale);
     const tool=frame.tool, pads=tool?.padTips;
-    const angle=Number.isFinite(tool?.angle) ? tool.angle-Math.PI/2 : 0;
     const active=frame.active, id=focus;
     const s=camera.scale;
     let exposed=0, coreX,coreY,coreWidth,coreHeight,coreAngle;
@@ -160,21 +156,22 @@ export async function createPimpleArt(canvas,stage) {
       const a=active?.index===i ? active : null;
       const detached=!!a?.detached;
       if (frame.collected?.[i] || detached) drawPore(x,y,s);
-      else drawBump(i,x,y,s,id===i ? clamp(a?.grip||0,0,1) : 0,angle);
+      else drawBump(i,x,y,s,id===i ? clamp(a?.grip||0,0,1) : 0);
       if (i!==id || (frame.collected?.[i] && !detached)) continue;
       exposed=detached?1:clamp(a?.exposed ?? (frame.progress?.[i]||0)/.64,0,1);
       if (!exposed) continue;
       const span=Math.min(w,h)/380;
       const drift=clamp(span,.7,1.4);
-      const tipX=tool?.x ?? x, tipY=tool?.y ?? y;
+      const tipX=(detached ? tool?.x : a?.coreX) ?? x;
+      const tipY=(detached ? tool?.y : a?.coreY) ?? y;
       const lift=clamp((frame.progress?.[i]||0)-.64,0,.36)/.36;
       coreWidth=(4+exposed*7)*drift; coreHeight=(4+exposed*15)*drift;
-      coreAngle=angle-.19;
+      coreAngle=-.19;
       coreX=detached?tipX:x+(tipX-x)*lift;
       coreY=detached?tipY-2*drift:y+(tipY-y)*lift-(1-lift)*coreHeight*.34;
     }
     if (id===null) return;
-    if (pads?.length===2) drawPads(ctx,[thumb,indexPhoto],pads,angle,clamp(Math.min(w,h)/420,.65,1.32),w,h);
+    if (pads?.length===2) drawPads(ctx,[thumb,indexPhoto],pads,clamp(Math.min(w,h)/420,.65,1.32),w);
     if (exposed>.01) drawCore(ctx,coreX,coreY,coreWidth,coreHeight,coreAngle,id+stage.id);
   }
   layout();

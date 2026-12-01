@@ -6,10 +6,10 @@ import { startActivity } from './activity-play.js';
 import { ACTIVITY_STAGES } from './activity-stages.js';
 
 const activities = [
-  {kind:'ear', name:'耳垢', method:'ピンセット', instruction:'耳垢をつまみ、付いている壁から離すように引きます。', complete:'耳垢を取り終えました'},
-  {kind:'nail', name:'爪の間のゴミ', method:'ピンセット', instruction:'爪の下から少しのぞいている先をつまみ、そのまま引き出します。', complete:'爪の間のゴミが取れました'},
+  {kind:'ear', name:'耳垢', method:'ピンセット', instruction:'耳垢をつまみ、壁から離す向きに引き続けると、縁から少しずつ剥がれます。', complete:'耳垢を取り終えました'},
+  {kind:'nail', name:'爪の間のゴミ', method:'ピンセット', instruction:'爪の下に透けて見えるゴミは、爪先から出ている部分をつまんで引き出します。', complete:'爪の間のゴミが取れました'},
   {kind:'hair', name:'生えかけの毛', method:'毛抜き', instruction:'短い毛を一本ずつつまみ、生えている向きに引き抜きます。', complete:'毛をすべて抜きました'},
-  {kind:'pimple', name:'白ニキビ', method:'指', instruction:'画面の好きな位置に2本指を置き、指を寄せます。画面の指で芯を挟み、そのままずらして取り出します。', complete:'白い芯を取り終えました'}
+  {kind:'pimple', name:'白ニキビ', method:'指', instruction:'画面の好きな位置に2本指を置きます。それぞれの指を動かして画面の指先で白ニキビを挟み、芯が出たら一緒にずらします。', complete:'白い芯を取り終えました'}
 ];
 
 const app = document.querySelector('#app');
