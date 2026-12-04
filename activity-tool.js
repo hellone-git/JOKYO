@@ -1,4 +1,8 @@
-import {CLOSED_SPACING, REST_SPACING, FINGER_OFFSET, TOOL_ANGLE, createToolGesture, jawGapForSpacing, gripForSpacing, drawTweezers} from './tweezers.js';
+import {CLOSED_SPACING, REST_SPACING, MAX_SPACING, FINGER_OFFSET, TOOL_ANGLE, createToolGesture, jawGapForSpacing, gripForSpacing, drawTweezers} from './tweezers.js';
+import {drawRightHand} from './hand-tool.js';
+
+// The preserved metal renderer can be restored with this one setting.
+export const ACTIVITY_TOOL_APPEARANCE='right-hand';
 
 // All coordinates are CSS pixels in the play canvas. The contact geometry below
 // is used by both input and drawing, even while a piece is under tension.
@@ -9,11 +13,14 @@ const mid=(a,b)=>point((a.x+b.x)/2,(a.y+b.y)/2);
 export const usesScabTweezers=kind=>kind==='ear'||kind==='nail'||kind==='hair';
 
 export function fromTweezersPose(kind,pose,model) {
-  const angle=pose.rotation+Math.PI/2, gap=jawGapForSpacing(pose.spacing);
+  const appearance=pose.appearance??model.appearance??ACTIVITY_TOOL_APPEARANCE;
+  const angle=pose.rotation+Math.PI/2;
+  const metalGap=jawGapForSpacing(pose.spacing);
+  const gap=appearance==='right-hand'?28*(model.scale??1)*metalGap/jawGapForSpacing(MAX_SPACING):metalGap;
   const nx=Math.cos(pose.rotation),ny=Math.sin(pose.rotation);
   const jawTips=[point(pose.x-nx*gap/2,pose.y-ny*gap/2),point(pose.x+nx*gap/2,pose.y+ny*gap/2)];
   const center=mid(...pose.contacts);
-  return {...model,...pose,kind,angle,gap,span:pose.rawSpacing,center,midX:center.x,midY:center.y,
+  return {...model,...pose,kind,appearance,angle,gap,span:pose.rawSpacing,center,midX:center.x,midY:center.y,
     handles:pose.contacts,jawTips};
 }
 
@@ -82,6 +89,8 @@ export function matchHandles(touches,handles) {
     distance(touches[0],handles[1])+distance(touches[1],handles[0])?[0,1]:[1,0];
 }
 
-export function drawActivityTool(ctx,tool,kind=tool?.kind) {
-  if(tool && usesScabTweezers(kind))drawTweezers(ctx,tool);
+export function drawActivityTool(ctx,tool,kind=tool?.kind,images) {
+  if(!tool || !usesScabTweezers(kind))return;
+  if((tool.appearance??ACTIVITY_TOOL_APPEARANCE)==='tweezers')drawTweezers(ctx,tool);
+  else drawRightHand(ctx,tool,images);
 }

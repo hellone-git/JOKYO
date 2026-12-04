@@ -3,7 +3,7 @@ import {createPimpleArt,drawExtrudedCore} from './pimple-art.js';
 import { createNailField, drawNailDrawerPiece, legacyNailStage } from './activity-nail.js';
 import {createHairField, drawHairSpecimen, hairHitDistance, hairPhotoLayout, hairPoint, hairRootRatio} from './activity-hair.js';
 import { waxPose, waxHitDistance, waxLift, drawWaxContact } from './activity-ear.js';
-import { drawActivityTool } from './activity-tool.js';
+import { ACTIVITY_TOOL_APPEARANCE, drawActivityTool } from './activity-tool.js';
 import { ACTIVITY_STAGES } from './activity-stages.js';
 
 const clamp = (n, min, max) => Math.max(min, Math.min(max, n));
@@ -274,6 +274,10 @@ function skinPatch(background, mark) {
 }
 
 export async function createActivityArt(kind,canvas,stage) {
+  const hand=kind!=='pimple' && ACTIVITY_TOOL_APPEARANCE==='right-hand'
+    ? await Promise.all([photo('pimple','thumb'),photo('pimple','index')]) : null;
+  const handImages=hand?{thumb:hand[0],index:hand[1]}:null;
+  const paintTool=(ctx,tool,toolKind=kind)=>drawActivityTool(ctx,tool,toolKind,handImages);
   if(kind==='ear') {
     // Existing unnumbered saves have exactly three flake indices.
     const entryWall=[[.32,.65],[.28,.52],[.43,.70]];
@@ -281,11 +285,11 @@ export async function createActivityArt(kind,canvas,stage) {
       x:entryWall[i][0],y:entryWall[i][1],plane:'entry',depth:.52,material:'dry'}))};
     const [outer,entry,canal]=await Promise.all([photo('ear','outer'),photo('ear','entry'),
       photo('ear','canal'),prepareActivityPieces('ear')]);
-    return createEarField(canvas,original,{outer,entry,canal},drawActivityPiece,drawActivityTool);
+    return createEarField(canvas,original,{outer,entry,canal},drawActivityPiece,paintTool);
   }
   if(kind==='nail') {
     const [background,atlas,debris]=await Promise.all([photo('nail'),photo('nail','materials'),photo('nail','debris')]);
-    return createNailField(canvas,stage || legacyNailStage,background,atlas,debris,drawActivityTool);
+    return createNailField(canvas,stage || legacyNailStage,background,atlas,debris,paintTool);
   }
   if(kind==='pimple'&&stage) {
     return createPimpleArt(canvas,stage);
@@ -471,7 +475,7 @@ export async function createActivityArt(kind,canvas,stage) {
         ctx.restore();
       });
       drawLegacyCore(frame);
-    }else if(tool)drawActivityTool(ctx,tool,kind);
+    }else if(tool)paintTool(ctx,tool,kind);
   }
   resize();
   return {get targets(){resize();return targets;}, getGripPoint, hitDistance, draw};

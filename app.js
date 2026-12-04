@@ -6,9 +6,9 @@ import { startActivity } from './activity-play.js';
 import { ACTIVITY_STAGES } from './activity-stages.js';
 
 const activities = [
-  {kind:'ear', name:'耳垢', method:'ピンセット', instruction:'画面下のバーで耳の外側から奥へ進みます。見つけた耳垢をつまみ、壁から離す向きに引いてください。', complete:'耳垢を取り終えました'},
-  {kind:'nail', name:'爪の間のゴミ', method:'ピンセット', instruction:'足の親指の爪先から少し出ているゴミをつまみ、爪の外へ引き出します。', complete:'爪の間のゴミが取れました'},
-  {kind:'hair', name:'生えかけの毛', method:'ピンセット', instruction:'ピンセットの先で短い毛を一本ずつつまみ、生えている向きに引き抜きます。', complete:'毛をすべて抜きました'},
+  {kind:'ear', name:'耳垢', method:'右手の親指と人差し指', instruction:'画面下のバーで耳の外側から奥へ進みます。右手の親指と人差し指で耳垢をつまみ、壁から離す向きに引いてください。', complete:'耳垢を取り終えました'},
+  {kind:'nail', name:'爪の間のゴミ', method:'右手の親指と人差し指', instruction:'足の親指の爪先から少し出ているゴミを右手の親指と人差し指でつまみ、爪の外へ引き出します。', complete:'爪の間のゴミが取れました'},
+  {kind:'hair', name:'生えかけの毛', method:'右手の親指と人差し指', instruction:'右手の親指と人差し指で短い毛を一本ずつつまみ、生えている向きに引き抜きます。', complete:'毛をすべて抜きました'},
   {kind:'pimple', name:'白ニキビ', method:'指', instruction:'画面の好きな位置に2本指を置き、画面の指先で白ニキビを左右から押します。芯が根元まで出ると自動で取れます。硬い芯は、指をゆるめて押し直してください。', complete:'白い芯を取り終えました'}
 ];
 

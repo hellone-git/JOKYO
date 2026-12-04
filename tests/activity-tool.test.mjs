@@ -34,7 +34,8 @@ test('the shared scab tweezers reach and register at phone edges on all metal-to
           const held=aimAtContact(actual,{x:target.x+27,y:target.y-16});
           registeredGrip(held,...handles);close(held.x,target.x+27);close(held.y,target.y-16);
           close(actual.x,canonical.x);close(actual.y,canonical.y);close(actual.reach,canonical.reach);
-          close(actual.rotation,canonical.rotation);close(actual.gap,jawGapForSpacing(canonical.spacing));
+          close(actual.rotation,canonical.rotation);
+          close(actual.gap,28*model.scale*jawGapForSpacing(canonical.spacing)/jawGapForSpacing(MAX_SPACING));
         }
       }
     }
@@ -76,7 +77,7 @@ test('all metal-tool stages draw the same slender solid without stretching to fo
     t.after(()=>{if(prior)Object.defineProperty(globalThis,key,prior);else delete globalThis[key];});
   }
   for(const kind of ['ear','nail','hair']){
-    const model=getIdleTool(kind,390,700,{x:190,y:328});
+    const model={...getIdleTool(kind,390,700,{x:190,y:328}),appearance:'tweezers'};
     const calls=[];
     const out={globalAlpha:1,getTransform:()=>({a:1,b:0}),save:noop,restore:noop,drawImage:(...args)=>calls.push(args)};
     drawActivityTool(out,model);drawTweezers(out,model);
@@ -105,4 +106,36 @@ test('whitehead pad tips retain their simulated positions independently of any t
   const translated=shiftTool(pose,28,31);
   assert.deepEqual(translated.padTips,[{x:170,y:337},{x:205,y:352}]);
   close(translated.gap,pose.gap);
+});
+
+test('the right index and thumb track the two contact tips without changing finger size',t=>{
+  const noop=()=>{},previous=Object.getOwnPropertyDescriptor(globalThis,'document');
+  const pen=new Proxy({createLinearGradient:()=>({addColorStop:noop})},{get:(o,k)=>o[k]??noop});
+  Object.defineProperty(globalThis,'document',{configurable:true,value:{
+    createElement:()=>({width:0,height:0,getContext:()=>pen})
+  }});
+  t.after(()=>{if(previous)Object.defineProperty(globalThis,'document',previous);else delete globalThis.document;});
+  const images={thumb:{naturalWidth:2172,naturalHeight:724},index:{naturalWidth:2048,naturalHeight:768}};
+  const translations=[],draws=[],rotations=[];
+  const ctx={globalAlpha:1,save:noop,restore:noop,
+    translate:(x,y)=>translations.push({x,y}),rotate:a=>rotations.push(a),drawImage:(...args)=>draws.push(args)};
+  for(const kind of ['ear','nail','hair'])for(const left of [false,true]){
+    const model=getIdleTool(kind,390,700,{x:190,y:328},left);
+    const pose=(span)=>positionTool(kind,[{x:200-span/2,y:380},{x:200+span/2,y:380}],model);
+    let dimensions;
+    for(const span of [154,CLOSED_SPACING,350]){
+      const tool=pose(span);
+      const held=aimAtContact(tool,{x:tool.x-17,y:tool.y+22});
+      translations.length=draws.length=rotations.length=0;
+      drawActivityTool(ctx,held,kind,images);
+      assert.equal(draws.length,2,'both fingers render through the default activity path');
+      assert.deepEqual(translations,[held.jawTips[1],held.jawTips[0]],'photograph tips register at grasp contacts');
+      close(rotations[0],held.rotation+1.22);close(rotations[1],held.rotation-1.05);
+      const sizes=draws.map(args=>args.slice(-2));
+      if(dimensions)assert.deepEqual(sizes,dimensions,'wide contacts and pulling must not stretch the digits');
+      else dimensions=sizes;
+      if(span===CLOSED_SPACING)close(held.gap,0);
+      else assert(held.gap>0 && held.gap<=28*model.scale);
+    }
+  }
 });
