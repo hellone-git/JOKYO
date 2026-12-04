@@ -1,8 +1,8 @@
 // The right thumb is the nearer/lower digit; the index is above it. Both
 // photographs extend toward the same hand, rather than opposite screen edges.
 const digits = {
-  thumb: {tipX:2142/2172,tipY:359/724,width:144,turn:-1.05},
-  index: {tipX:29/2048,tipY:371.5/768,width:192,turn:1.22}
+  thumb: {tipX:2142/2172,tipY:359/724,width:144,turn:-2.15,contactY:-1.6},
+  index: {tipX:29/2048,tipY:371.5/768,width:192,turn:0,contactY:10.1}
 };
 const cutouts=new WeakMap();
 function softenedBase(image,name) {
@@ -27,14 +27,15 @@ function softenedBase(image,name) {
 export function drawRightHand(ctx,tool,images) {
   if(!tool?.jawTips || !images?.thumb || !images?.index)return;
   const scale=tool.scale??1;
-  // Draw the farther index first. Each photographed contact point is anchored
-  // to the same tip used by the grasp geometry, including during extraction.
+  // Calibrated against the alpha silhouettes at these fixed widths/angles:
+  // the opposing pads first touch 11px behind the photographed tip centers.
+  // Keep the index horizontal above the thumb, as in a right-hand side pinch.
   for(const [name,slot] of [['index',1],['thumb',0]]){
     const pad=digits[name],image=images[name],tip=tool.jawTips[slot];
     const width=pad.width*scale,height=width*image.naturalHeight/image.naturalWidth;
     ctx.save();
     ctx.globalAlpha*=tool.alpha??1;
-    ctx.translate(tip.x,tip.y);ctx.rotate(tool.rotation+pad.turn);
+    ctx.translate(tip.x-11*scale,tip.y-pad.contactY*scale);ctx.rotate(pad.turn);
     ctx.shadowColor='rgba(65,39,24,.18)';ctx.shadowBlur=3*scale;ctx.shadowOffsetY=2*scale;
     ctx.drawImage(softenedBase(image,name),-pad.tipX*width,-pad.tipY*height,width,height);
     ctx.restore();

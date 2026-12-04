@@ -1,7 +1,7 @@
 import {HAIR_RELEASE_MS, hairReleasePose} from './activity-hair.js';
 import {waxPeelProgress,waxExcursion,waxEdgePulse} from './activity-ear.js';
 import { createActivityArt } from './activity-art.js';
-import {getIdleTool, matchHandles, positionPads, shiftTool, aimAtContact, fromTweezersPose, usesScabTweezers} from './activity-tool.js';
+import {getIdleTool, matchHandles, positionPads, shiftTool, aimAtContact, fromTweezersPose, usesScabTweezers, isToolClosed} from './activity-tool.js';
 import {CLOSED_SPACING, REST_SPACING, MAX_SPACING, createTweezersControl, gripForSpacing} from './tweezers.js';
 
 const clamp = (value, low = 0, high = 1) => Math.min(high, Math.max(low, value));
@@ -203,7 +203,7 @@ export async function startActivity({
       if(proximity==null){
         const t=gripPoint(i),dx=tool.x-t.x;
         const radius=art.targets[i].contactRadius ?? (kind==='ear'?6:4);
-        proximity=Math.hypot(dx,tool.y-t.y)/(radius*1.05);
+        proximity=Math.hypot(dx,tool.y-t.y)/(radius*1.05+(tool.hitPadding??0));
       }
       if(proximity<=1 && proximity<score){best=i;score=proximity;}
     }
@@ -245,7 +245,7 @@ export async function startActivity({
       }
     }
     const continued=!!scabTool && !!previous && touches.length===1 &&
-      (previous.touches.length===2 || previous.continued) && tool.spacing<=CLOSED_SPACING;
+      (previous.touches.length===2 || previous.continued) && isToolClosed(tool);
     binding={touches,slots,base:tool,continued,moveSingle:!!active || continued};
   }
   function moveTool(now) {
@@ -509,7 +509,7 @@ export async function startActivity({
           if((mousePress || touches.length===2) && compression!==null && closing)begin(focusIndex);
         }
       } else {
-        const closed=tool.spacing<=CLOSED_SPACING+1e-6;
+        const closed=isToolClosed(tool);
         if(!closed)jawsClosed=false;
         if((mouse || touches.length===2) && !jawsClosed && closed){
           jawsClosed=true;

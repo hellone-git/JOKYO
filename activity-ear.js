@@ -23,7 +23,7 @@ export function waxHitDistance(pose,tip,chipped,scale) {
   // the silhouette, so both the face and its lifted lip are easy to grip.
   const x=dx*cos+dy*sin+(chipped?.09*pose.width:0);
   const y=dy*cos-dx*sin;
-  const padding=Math.max(8,Math.min(15,10.5*scale));
+  const padding=Math.max(8,Math.min(15,10.5*scale))+(tip.hitPadding??0);
   const rx=(chipped?.31:.50)*pose.width+padding;
   const ry=pose.height*.50+padding;
   return Math.pow(Math.pow(Math.abs(x)/rx,3.5)+Math.pow(Math.abs(y)/ry,3.5),1/3.5);

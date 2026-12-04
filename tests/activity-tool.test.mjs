@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {getIdleTool, matchHandles, positionPads, positionTool, shiftTool, aimAtContact, drawActivityTool} from '../activity-tool.js';
+import {getIdleTool, matchHandles, positionPads, positionTool, shiftTool, aimAtContact, drawActivityTool, isToolClosed} from '../activity-tool.js';
 import {CLOSED_SPACING, MAX_SPACING, createToolGesture, createTweezersControl, drawTweezers, jawGapForSpacing}
   from '../tweezers.js';
 
@@ -35,7 +35,7 @@ test('the shared scab tweezers reach and register at phone edges on all metal-to
           registeredGrip(held,...handles);close(held.x,target.x+27);close(held.y,target.y-16);
           close(actual.x,canonical.x);close(actual.y,canonical.y);close(actual.reach,canonical.reach);
           close(actual.rotation,canonical.rotation);
-          close(actual.gap,28*model.scale*jawGapForSpacing(canonical.spacing)/jawGapForSpacing(MAX_SPACING));
+          close(actual.gap,Math.max(0,28*model.scale*jawGapForSpacing(canonical.spacing)/jawGapForSpacing(MAX_SPACING)-.8*model.scale));
         }
       }
     }
@@ -129,8 +129,12 @@ test('the right index and thumb track the two contact tips without changing fing
       translations.length=draws.length=rotations.length=0;
       drawActivityTool(ctx,held,kind,images);
       assert.equal(draws.length,2,'both fingers render through the default activity path');
-      assert.deepEqual(translations,[held.jawTips[1],held.jawTips[0]],'photograph tips register at grasp contacts');
-      close(rotations[0],held.rotation+1.22);close(rotations[1],held.rotation-1.05);
+      close(translations[0].x+11*held.scale,held.jawTips[1].x);
+      close(translations[0].y+10.1*held.scale,held.jawTips[1].y);
+      close(translations[1].x+11*held.scale,held.jawTips[0].x);
+      close(translations[1].y-1.6*held.scale,held.jawTips[0].y);
+      close(rotations[0],0);close(rotations[1],-2.15);
+      assert(held.jawTips[1].y<=held.jawTips[0].y,'index stays above thumb while pulling');
       const sizes=draws.map(args=>args.slice(-2));
       if(dimensions)assert.deepEqual(sizes,dimensions,'wide contacts and pulling must not stretch the digits');
       else dimensions=sizes;
@@ -138,4 +142,18 @@ test('the right index and thumb track the two contact tips without changing fing
       else assert(held.gap>0 && held.gap<=28*model.scale);
     }
   }
+});
+
+test('grasping begins exactly when the visible finger gap closes, and squeezing cannot cross the pads',()=>{
+  const model=getIdleTool('hair',390,700,{x:190,y:328});
+  let touched=false;
+  for(let span=154;span>=0;span-=.5){
+    const tool=positionTool('hair',[{x:200-span/2,y:380},{x:200+span/2,y:380}],model);
+    assert.equal(isToolClosed(tool),tool.gap===0);
+    close(tool.jawTips[0].y-tool.jawTips[1].y,tool.gap);
+    assert(tool.jawTips[0].y>=tool.jawTips[1].y);
+    if(touched)assert.equal(tool.gap,0,'further squeezing remains at contact');
+    touched ||= isToolClosed(tool);
+  }
+  assert(touched);
 });

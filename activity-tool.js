@@ -11,17 +11,21 @@ const point=(x,y)=>({x,y});
 const mid=(a,b)=>point((a.x+b.x)/2,(a.y+b.y)/2);
 
 export const usesScabTweezers=kind=>kind==='ear'||kind==='nail'||kind==='hair';
+export const isToolClosed=tool=>tool.appearance==='right-hand'?tool.gap===0:tool.spacing<=CLOSED_SPACING+1e-6;
 
 export function fromTweezersPose(kind,pose,model) {
   const appearance=pose.appearance??model.appearance??ACTIVITY_TOOL_APPEARANCE;
   const angle=pose.rotation+Math.PI/2;
   const metalGap=jawGapForSpacing(pose.spacing);
-  const gap=appearance==='right-hand'?28*(model.scale??1)*metalGap/jawGapForSpacing(MAX_SPACING):metalGap;
-  const nx=Math.cos(pose.rotation),ny=Math.sin(pose.rotation);
+  const hand=appearance==='right-hand',scale=model.scale??1;
+  // Once the pads meet, further squeezing cannot push one photograph through
+  // the other. The zero visible gap is also the grasp trigger.
+  const gap=hand?Math.max(0,28*scale*metalGap/jawGapForSpacing(MAX_SPACING)-.8*scale):metalGap;
+  const nx=hand?0:Math.cos(pose.rotation),ny=hand?-1:Math.sin(pose.rotation);
   const jawTips=[point(pose.x-nx*gap/2,pose.y-ny*gap/2),point(pose.x+nx*gap/2,pose.y+ny*gap/2)];
   const center=mid(...pose.contacts);
   return {...model,...pose,kind,appearance,angle,gap,span:pose.rawSpacing,center,midX:center.x,midY:center.y,
-    handles:pose.contacts,jawTips};
+    handles:pose.contacts,jawTips,hitPadding:hand?12*scale:0};
 }
 
 function restingTweezers(kind,width,height,target,leftHanded,scale) {

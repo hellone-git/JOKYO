@@ -65,7 +65,7 @@ export function hairHitDistance(mark,index,root,scale,tool) {
   let best=Infinity;
   for(let i=0;i<=40;i++){
     const t=i/40, p=hairPoint(mark,index,root,scale,t);
-    const radius=Math.max(.8,thick*.65*(1-.69*t))+3.25*scale;
+    const radius=Math.max(.8,thick*.65*(1-.69*t))+3.25*scale+(tool.hitPadding??0);
     best=Math.min(best,Math.hypot(center.x-p.x,center.y-p.y)/radius);
   }
   return best;

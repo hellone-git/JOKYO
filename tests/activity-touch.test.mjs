@@ -4,6 +4,7 @@ import {ACTIVITY_STAGES} from '../activity-stages.js';
 import {startActivity} from '../activity-play.js';
 import {createActivityArt} from '../activity-art.js';
 import {getIdleTool} from '../activity-tool.js';
+import {CLOSED_SPACING} from '../tweezers.js';
 
 const noop=()=>{};
 class Surface extends EventTarget {
@@ -42,6 +43,16 @@ function setup(t) {
 }
 function point(canvas,mark) {return {x:canvas.clientWidth*mark.x,y:canvas.clientHeight*mark.y};}
 function offset(p,x,y) {return {x:p.x+x,y:p.y+y};}
+
+function opaqueMaterial(t) {
+  // Nail picking samples material alpha, so supply a painted fixture surface.
+  const getContext=Surface.prototype.getContext;
+  t.mock.method(Surface.prototype,'getContext',function(){
+    const ctx=getContext.call(this),read=ctx.getImageData;
+    ctx.getImageData=(...args)=>{const pixels=read(...args);pixels.data.fill(255);return pixels;};
+    return ctx;
+  });
+}
 
 function animationClock(t) {
   let time=0,id=0;
@@ -91,14 +102,7 @@ test('a pair of contacts at the target cannot grasp with metal jaws elsewhere; a
 
 test('each metal-tool removal vibrates once at detachment, survives denied haptics and stays silent on restore',async t=>{
   const canvas=setup(t);
-  // Nail picking samples the painted material's alpha; give this canvas fixture
-  // an opaque material so the real pointer path can grasp it at the exposed tip.
-  const getContext=Surface.prototype.getContext;
-  t.mock.method(Surface.prototype,'getContext',function(){
-    const ctx=getContext.call(this),read=ctx.getImageData;
-    ctx.getImageData=(...args)=>{const pixels=read(...args);pixels.data.fill(255);return pixels;};
-    return ctx;
-  });
+  opaqueMaterial(t);
   for(const kind of ['ear','nail','hair'])for(const denied of [false,true]){
     const art=await createActivityArt(kind,canvas);
     if(kind==='ear')art.setDepth(art.depthStops[0]);
@@ -131,6 +135,37 @@ test('each metal-tool removal vibrates once at detachment, survives denied hapti
     const resumed=await startActivity({...options,saved:pendingSnapshot});
     resumed.destroy();
     assert.equal(pulses.length,before,'restoring a detached piece is silent');
+  }
+});
+
+test('fingers catch near misses only on visible contact and still reject distant objects',async t=>{
+  const canvas=setup(t);opaqueMaterial(t);
+  for(const kind of ['ear','nail','hair']){
+    const art=await createActivityArt(kind,canvas);
+    if(kind==='ear')art.setDepth(art.depthStops[0]);
+    const tip=point(canvas,art.getGripPoint(0));
+    let near;
+    for(let radius=8;radius<=40&&!near;radius+=2)for(let n=0;n<16&&!near;n++){
+      const at=offset(tip,radius*Math.cos(n*Math.PI/8),radius*Math.sin(n*Math.PI/8));
+      const model=getIdleTool(kind,390,700,at);
+      if(art.hitDistance(0,model,0,false)<=1 && art.hitDistance(0,{...model,hitPadding:0},0,false)>1)near=at;
+    }
+    assert(near,kind+' exposes the added grasp margin');
+    for(const [at,expected] of [[near,1],[offset(tip,-180,-160),0]]){
+      const model=getIdleTool(kind,390,700,at),statuses=[];
+      const game=await startActivity({kind,canvas,vibrate:noop,onStatus:message=>statuses.push(message)});
+      try{
+        if(kind==='ear')game.setDepth(art.depth);
+        const pair=span=>[offset(model.center,-span/2,0),offset(model.center,span/2,0)];
+        canvas.pair('down',pair(154));canvas.pair('move',pair(CLOSED_SPACING+8));
+        assert.equal(statuses.filter(s=>s.includes('つまみました')).length,0,'a visible gap cannot catch');
+        canvas.pair('move',pair(CLOSED_SPACING+4));
+        assert.equal(statuses.filter(s=>s.includes('つまみました')).length,expected,kind+' catches when pads first meet');
+        canvas.pair('move',pair(2));
+        assert.equal(statuses.filter(s=>s.includes('つまみました')).length,expected,'squeezing further does not catch twice');
+        canvas.pair('up',pair(2));
+      }finally{game.destroy();}
+    }
   }
 });
 

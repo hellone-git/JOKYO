@@ -58,7 +58,7 @@ function plugHit(mark,pose,tip,chipped,sizing) {
   if(!tile)return Infinity;
   const dx=tip.x-pose.x,dy=tip.y-pose.y,c=Math.cos(pose.angle),s=Math.sin(pose.angle);
   const localX=(dx*c+dy*s)/pose.width-(chipped?.13:0),localY=(dy*c-dx*s)/pose.height;
-  const tolerance=clamp(10*sizing,8,15);
+  const tolerance=clamp(10*sizing,8,15)+(tip.hitPadding??0);
   const wx=tile.tile.width,hy=tile.tile.height;
   const ix=Math.round((localX+.5)*wx),iy=Math.round((localY+.5)*hy);
   const rx=Math.max(1,Math.ceil(tolerance*wx/pose.width)),ry=Math.max(1,Math.ceil(tolerance*hy/pose.height));

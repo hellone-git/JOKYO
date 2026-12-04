@@ -249,8 +249,8 @@ export function createNailField(canvas,stage,background,atlas,newAtlas,drawTool)
     return x<0||y<0||x>=p.tile.width||y>=p.tile.height?0:p.mask[4*(y*p.tile.width+x)+3];
   }
   function hitDistance(i,tool,progress=0) {
-    resize();const p=pieces[i],o=origin(p,progress),tol=targets[i].contactRadius;
-    if(tool.y>rimScreenY(tool.x)+.5*scale)return Infinity;
+    resize();const p=pieces[i],o=origin(p,progress),padding=tool.hitPadding??0,tol=targets[i].contactRadius+padding;
+    if(tool.y>rimScreenY(tool.x)+.5*scale+padding)return Infinity;
     // Only protruding fibres can meet the jaws, even when the buried part is
     // visible through the nail. Probe the actual material alpha at its rim.
     let d=Infinity;
