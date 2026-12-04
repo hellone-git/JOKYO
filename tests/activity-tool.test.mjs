@@ -25,7 +25,7 @@ test('the shared scab tweezers reach and register at phone edges on all metal-to
         registeredGrip(model,...model.handles);
         assert.deepEqual(matchHandles([model.handles[1],model.handles[0]],model.handles),[1,0]);
         close(model.spacing,expected.spacing);close(model.rotation,expected.rotation);
-        close(model.reach,39);
+        close(model.reach,54.6);
         for(const span of [68,CLOSED_SPACING,110,154])for(const twist of [0,1.5,3.3]){
           const dx=Math.cos(twist)*span/2,dy=Math.sin(twist)*span/2;
           const handles=[{x:width*.5-dx,y:height*.54-dy},{x:width*.5+dx,y:height*.54+dy}];
@@ -86,9 +86,9 @@ test('all metal-tool stages draw the same slender solid without stretching to fo
     drawActivityTool(out,open);
     const original=calls.at(-1).slice(1);
     // These include the shadow and cache padding, not just the steel. Even at
-    // maximum opening the quarter-size tool must remain narrow and about 75px long.
-    assert(calls.at(-1)[7]<20,'wide fingers must not spread the handles');
-    assert(calls.at(-1)[8]>70 && calls.at(-1)[8]<90);
+    // maximum opening the 35-percent tool must remain narrow and about 105px long.
+    assert(calls.at(-1)[7]<28,'wide fingers must not spread the handles');
+    assert(calls.at(-1)[8]>98 && calls.at(-1)[8]<126);
     drawActivityTool(out,{...open,reach:780,contacts:[{x:-400,y:900},{x:900,y:900}]});
     assert.deepEqual(calls.at(-1).slice(1),original,'tension and remote contacts must not stretch the solid');
   }

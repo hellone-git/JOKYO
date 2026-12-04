@@ -8,6 +8,7 @@ const clamp = (v,a,b) => Math.max(a,Math.min(b,v));
 const mix = (a,b,t) => a+(b-a)*t;
 const ease = t => { t=clamp(t,0,1); return t*t*(3-2*t); };
 const imageCache = new Map();
+const REMOVAL_VIBRATION_MS=45;
 
 function loadPhoto(url) {
   if(!imageCache.has(url)) {
@@ -629,6 +630,7 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
       directPinch:pinch?.weight!==undefined});
     if(sheet.held && !sheet.done)pullBuzz();else stopBuzz();
     const finalDetach=!demo&&!completeCalled&&sheet.done&&result.fragments.length>0;
+    if(result.fragments.length){stopBuzz();pulse(REMOVAL_VIBRATION_MS);}
     const released=[];
     for(const f of result.fragments){
       const fragment=drawerFragment(f);
@@ -706,7 +708,7 @@ export function mountPlay(canvas,{stage,saved,onChange,onComplete,demo=false,onD
     const lifted=sheet.liftEdge(edge,r.w,r.h);
     if(!lifted)return;
     stroke=null;
-    pulse(26);
+    pulse(lifted.fragment?REMOVAL_VIBRATION_MS:26);
     const pieces=[];
     if(lifted.fragment){
       const f=lifted.fragment,fragment=drawerFragment(f);

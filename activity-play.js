@@ -12,6 +12,7 @@ const plus=(a,dx,dy)=>({x:a.x+dx,y:a.y+dy});
 
 const OLD_PRESS_PHASE=.64;
 const CORE_FADE_MS=1000;
+const REMOVAL_VIBRATION_MS=45;
 const idleCue = {
   ear: '耳垢にピンセットの先を合わせ、持ち手の2本指を寄せてください。',
   nail: '2本指で持ち手を動かし、ピンセットの先で爪の端のゴミを挟んでください。',
@@ -343,7 +344,7 @@ export async function startActivity({
     if(kind==='nail' && art.specimenProfile)pending.nailProfile=art.specimenProfile(index);
     dirty = true;
     save();
-    fx('break',kind==='ear'&&material(index)!=='wet'?9:13);
+    fx('break',brokenEdge?9:REMOVAL_VIBRATION_MS);
     say(brokenEdge ? '薄い縁が欠けました。指を離すと、残りをつまみ直せます。'
       : label(index)+'が取れました。指を離すと引き出しに入ります。');
   }
@@ -377,7 +378,7 @@ export async function startActivity({
     expressing={index,burst,from,lastFrame:null,elapsed:0,fadeElapsed};
     markProgress(index,1);
     save();
-    if(from<1)fx('break',burst?15:8);
+    if(from<1)fx('break');
     say(burst?'軽く押すと、芯が飛び出しました。':'芯が根元まで押し出されています。');
     requestPaint();
   }
@@ -721,7 +722,10 @@ export async function startActivity({
       const fraction=t===1 ? 1 : e.from+(1-e.from)*(1-(1-t)**2);
       // Start the clock on the first frame that actually shows the whole core.
       if(e.fadeElapsed!==null)e.fadeElapsed=Math.min(CORE_FADE_MS,e.fadeElapsed+dt);
-      else if(fraction===1)e.fadeElapsed=0;
+      else if(fraction===1){
+        e.fadeElapsed=0;
+        if(e.from<1)buzz(REMOVAL_VIBRATION_MS);
+      }
       core={index:e.index,fraction,burst:e.burst,opacity:1-(e.fadeElapsed??0)/CORE_FADE_MS};
     }
     art.draw({progress,collected,chipped,active:held,core,tool:visibleTool,hairPops,focusIndex,leftHanded,time:now});

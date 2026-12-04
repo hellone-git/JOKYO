@@ -25,8 +25,8 @@ test('normal pinches close at the fixed spacing, open when loosened and stay ful
     g.pose(...pair(280));
     close(g.pose(...pair(CLOSED_SPACING)).grip,1);
   }
-  close(CLOSED_SPACING*2.54/96,2);assert.equal(FINGER_OFFSET,39);assert.equal(MAX_SPACING,189);
-  close(jawGapForSpacing(MAX_SPACING),6);
+  close(CLOSED_SPACING*2.54/96,2);close(FINGER_OFFSET,54.6);assert.equal(MAX_SPACING,189);
+  close(jawGapForSpacing(MAX_SPACING),8.4);
 });
 
 test('only over-wide placement starts at the opening stop and responds to the very first inward movement',()=>{
@@ -49,7 +49,7 @@ test('only over-wide placement starts at the opening stop and responds to the ve
   }
 });
 
-test('the quarter-size tip stays 39 CSS px diagonally upper-left as either finger order twists through two revolutions',()=>{
+test('the 35-percent tip stays 54.6 CSS px diagonally upper-left as either finger order twists through two revolutions',()=>{
   const g=createToolGesture(),offset=FINGER_OFFSET*Math.SQRT1_2;
   close(TOOL_ANGLE,-Math.PI/4);
   for(const reverse of [false,true]){
@@ -84,10 +84,10 @@ test('tip translation is 1:1 at every edge, across former edge thresholds and ou
           g.reset();
           const before=g.pose(...pair(CLOSED_SPACING,angle,x,y),screen);
           const after=g.pose(...pair(CLOSED_SPACING,angle,x+dx,y+dy),screen);
-          close(before.reach,39);close(after.reach,39);
+          close(before.reach,54.6);close(after.reach,54.6);
           close(after.x-before.x,dx);close(after.y-before.y,dy);
-          close(after.x-(x+dx),39*Math.sin(after.rotation));
-          close(after.y-(y+dy),-39*Math.cos(after.rotation));
+          close(after.x-(x+dx),54.6*Math.sin(after.rotation));
+          close(after.y-(y+dy),-54.6*Math.cos(after.rotation));
         }
       }
     }

@@ -89,6 +89,51 @@ test('a pair of contacts at the target cannot grasp with metal jaws elsewhere; a
   assert.equal(parts.length,1);assert.ok(latest.done);resumed.destroy();
 });
 
+test('each metal-tool removal vibrates once at detachment, survives denied haptics and stays silent on restore',async t=>{
+  const canvas=setup(t);
+  // Nail picking samples the painted material's alpha; give this canvas fixture
+  // an opaque material so the real pointer path can grasp it at the exposed tip.
+  const getContext=Surface.prototype.getContext;
+  t.mock.method(Surface.prototype,'getContext',function(){
+    const ctx=getContext.call(this),read=ctx.getImageData;
+    ctx.getImageData=(...args)=>{const pixels=read(...args);pixels.data.fill(255);return pixels;};
+    return ctx;
+  });
+  for(const kind of ['ear','nail','hair'])for(const denied of [false,true]){
+    const art=await createActivityArt(kind,canvas);
+    if(kind==='ear')art.setDepth(art.depthStops[0]);
+    const tip=point(canvas,art.getGripPoint(0));
+    const tool=getIdleTool(kind,canvas.clientWidth,canvas.clientHeight,tip);
+    const pulses=[],parts=[];let latest;
+    const options={kind,canvas,vibrate:ms=>{
+      pulses.push(ms);
+      if(denied)throw new Error('Vibration unavailable');
+    },onSave:(s,items)=>{latest=s;parts.push(...items);}};
+    const game=await startActivity(options);
+    let pendingSnapshot;
+    try{
+      if(kind==='ear')game.setDepth(art.depth);
+      const closed=tool.handles.map(p=>offset(tool.center,(p.x-tool.center.x)*.43,(p.y-tool.center.y)*.43));
+      canvas.pair('down',tool.handles);canvas.pair('move',closed);
+      canvas.send('up',2,closed[1]);
+      assert.equal(pulses.filter(ms=>ms===45).length,0,'gripping alone is not removal');
+      const target=art.targets[0],end=offset(closed[0],target.dirX*2000,target.dirY*2000);
+      canvas.send('move',1,end);
+      assert.equal(latest?.pendingChip?.fragment.index,0,kind+' denied='+denied);
+      pendingSnapshot=latest;
+      assert.equal(parts.length,0,'the piece is still held');
+      assert.equal(pulses.filter(ms=>ms===45).length,1,kind);
+      canvas.send('move',1,offset(end,10,10));canvas.send('up',1,end);
+      assert.equal(parts.length,1);
+      assert.equal(pulses.filter(ms=>ms===45).length,1,'moving and dropping must not repeat feedback');
+    }finally{game.destroy();}
+    const before=pulses.length;
+    const resumed=await startActivity({...options,saved:pendingSnapshot});
+    resumed.destroy();
+    assert.equal(pulses.length,before,'restoring a detached piece is silent');
+  }
+});
+
 test('both simulated pads must reach the selected whitehead, for narrow and wide remote touch starts',async t=>{
   const canvas=setup(t),stage=ACTIVITY_STAGES.pimple[0],kind=stage.kind;
   const advance=animationClock(t);
@@ -199,8 +244,8 @@ test('the free core stays at its exit and fades over one second while fingers mo
   // Only the ivory core is rotated on this face. Sample its draw position
   // and inherited opacity after all canvas transforms from the skin and pads.
   ctx.rotate=angle=>{if(angle===-.19)draws.push({x,y,opacity:ctx.globalAlpha,time:performance.now()});};
-  const parts=[];let completions=0;
-  const game=await startActivity({kind:'pimple',stage,canvas,vibrate:noop,
+  const parts=[],pulses=[];let completions=0;
+  const game=await startActivity({kind:'pimple',stage,canvas,vibrate:ms=>pulses.push(ms),
     saved:{kind:'pimple',level:1,selectedIndex:0,whiteheadVersion:2,progress:[0],collected:[false]},
     onSave:(_s,fragments)=>parts.push(...fragments),onComplete:()=>completions++});
   try{
@@ -208,8 +253,10 @@ test('the free core stays at its exit and fades over one second while fingers mo
     const span=getIdleTool('pimple',canvas.clientWidth,canvas.clientHeight,{x:0,y:0}).gap;
     const closed=[offset(open[0],span/2-1,0),offset(open[1],-span/2+1,0)];
     canvas.pair('down',open);canvas.pair('move',closed);
+    assert.equal(pulses.filter(ms=>ms===45).length,0,'the core must fully emerge before removal feedback');
     for(let i=0;i<35 && !(draws.at(-1)?.opacity<1);i++)advance(1,10);
     assert.ok(draws.at(-1)?.opacity<1,'the first translucent frame follows full emergence');
+    assert.equal(pulses.filter(ms=>ms===45).length,1);
     const full=draws.at(-2);
     assert.equal(full.opacity,1);
     const moved=closed.map(p=>offset(p,72,-80));
@@ -226,6 +273,7 @@ test('the free core stays at its exit and fades over one second while fingers mo
     advance(1,10);
     assert.deepEqual(parts.map(p=>p.index),[0]);assert.equal(completions,1);
     advance(10);assert.equal(parts.length,1);assert.equal(completions,1);
+    assert.equal(pulses.filter(ms=>ms===45).length,1,'fading and collection must not vibrate again');
   }finally{game.destroy();}
 });
 
@@ -306,11 +354,11 @@ test('old and new partial exposure survive reentry; fully expressed and pending 
   for(const level of [stage,null]){
     for(const [old,progress,pending] of [[true,.38,false],[true,.40,false],[true,.71,false],[true,1,true],
       [false,.72,false],[false,1,false]]){
-      const parts=[];let latest,completions=0;
+      const parts=[],pulses=[];let latest,completions=0;
       const saved={kind,done:false,progress:[progress],collected:[false],
         ...(old?{}:{whiteheadVersion:2}),
         ...(level?{level:1,selectedIndex:0}:{}),...(pending?{pendingChip:{fragment}}:{})};
-      const opts={kind,stage:level,canvas,vibrate:noop,onComplete:()=>completions++,
+      const opts={kind,stage:level,canvas,vibrate:ms=>pulses.push(ms),onComplete:()=>completions++,
         onSave:(state,fragments)=>{latest=state;parts.push(...fragments);}};
       let game=await startActivity({...opts,saved});
       try{
@@ -340,6 +388,8 @@ test('old and new partial exposure survive reentry; fully expressed and pending 
       }finally{game.destroy();}
       const reopened=await startActivity({...opts,saved:latest});
       advance(28);reopened.destroy();assert.equal(parts.length,1);
+      assert.equal(pulses.filter(ms=>ms===45).length,progress<(old?.64:1)?1:0,
+        'only a newly expressed core vibrates, never a resumed fade or completed core');
     }
   }
 });

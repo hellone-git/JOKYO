@@ -125,10 +125,12 @@ test('only repeated inward edge strokes prepare a flap; progress survives reopen
     send('move',1,at,y);send('move',2,at+41,y);frame();
   }
   assert.equal(completes,1);assert(saved.pendingChip);assert.deepEqual(parts,[]);
-  assert(vibrations.includes(18));assert.equal(vibrations.at(-1),0);
+  assert(vibrations.includes(18));assert.equal(vibrations.at(-1),45);
+  const removalPulses=vibrations.filter(ms=>ms===45).length;
   send('move',1,at+5,y);send('move',2,at+46,y);frame();assert.deepEqual(parts,[]);
   send('up',1,at+5,y);send('up',2,at+46,y);frame();
   assert.equal(parts.length,1);assert(saved.done&&!saved.pendingChip);
+  assert.equal(vibrations.filter(ms=>ms===45).length,removalPulses);
 });
 test('skin-started swipes peel on contact, once per stroke, through reload and the last bond',async t=>{
   const {surface,frame,stage,restore,vibrations}=playHarness(t);
@@ -153,11 +155,13 @@ test('skin-started swipes peel on contact, once per stroke, through reload and t
     if(n===5){stop();stop=open();await loaded();frame();}
   }
   assert.equal(clears,1);assert(saved.done);assert.equal(pieces.length,1);
-  assert(vibrations.every(ms=>ms===26));
+  assert(vibrations.slice(0,-1).every(ms=>ms===26));
+  assert.equal(vibrations.at(-1),45);
   assert.equal(pieces[0].triangles.length,saved.bonds.length);
   stop();stop=open();await loaded();frame();
   send('down',1,left,y);send('up',1,right,y);
   assert.equal(pieces.length,1);assert.equal(clears,1);
+  assert.equal(vibrations.filter(ms=>ms===45).length,1,'restoring a cleared stage must not vibrate again');
 });
 
 test('a device refusing vibration still commits the swipe',async t=>{

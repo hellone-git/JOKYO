@@ -3,7 +3,7 @@
 export const CLOSED_SPACING = 2 * 96 / 2.54;
 export const REST_SPACING = 154;
 export const MAX_SPACING = 189;
-export const TOOL_SCALE = .25;
+export const TOOL_SCALE = .35;
 export const FINGER_OFFSET = 156 * TOOL_SCALE;
 export const TOOL_ANGLE = -Math.PI / 4;
 const diagonalOffset = FINGER_OFFSET * Math.SQRT1_2;
