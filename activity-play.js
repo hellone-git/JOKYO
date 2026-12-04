@@ -1,7 +1,8 @@
 import {HAIR_RELEASE_MS, hairReleasePose} from './activity-hair.js';
 import {waxPeelProgress,waxExcursion,waxEdgePulse} from './activity-ear.js';
 import { createActivityArt } from './activity-art.js';
-import {getIdleTool, matchHandles, positionPads, shiftTool, aimAtContact, fromTweezersPose, usesScabTweezers, isToolClosed} from './activity-tool.js';
+import {ACTIVITY_TOOL_APPEARANCE, getIdleTool, matchHandles, positionPads, shiftTool, aimAtContact, fromTweezersPose, usesScabTweezers, isToolClosed} from './activity-tool.js';
+import {createHandControl} from './hand-control.js';
 import {CLOSED_SPACING, REST_SPACING, MAX_SPACING, createTweezersControl, gripForSpacing} from './tweezers.js';
 
 const clamp = (value, low = 0, high = 1) => Math.min(high, Math.max(low, value));
@@ -71,7 +72,8 @@ export async function startActivity({
   const listen = (element, type, fn) =>
     element.addEventListener(type, fn, {signal:listeners.signal});
   const contacts = new Map();
-  const scabTool=usesScabTweezers(kind) ? createTweezersControl(leftHanded) : null;
+  const handMode=usesScabTweezers(kind) && ACTIVITY_TOOL_APPEARANCE==='right-hand';
+  const scabTool=usesScabTweezers(kind) ? (handMode?createHandControl(leftHanded):createTweezersControl(leftHanded)) : null;
   let waitingFinger=null, mouseSpacing=CLOSED_SPACING;
   const mouseMode = window.matchMedia?.('(hover: hover) and (pointer: fine)').matches === true;
   const compatible = saved?.kind === kind && (!stage || saved.level == null || saved.level === stage.id);
@@ -181,7 +183,7 @@ export async function startActivity({
   }
   function available(index) {
     if(index<0 || index>=count || collected[index])return false;
-    if(hasDepth&&art.depthVisibility(index)<.50)return false;
+    if(hasDepth&&art.depthVisibility(index)<.05)return false;
     const cover=stage?.targets[index]?.coveredBy;
     return !Number.isInteger(cover) || collected[cover];
   }
@@ -236,7 +238,8 @@ export async function startActivity({
     }
     if(scabTool && touches.length===2){
       const keep=!!active || previous?.continued || (!pickup && previous);
-      const native=scabTool.start(touches[0],touches[1],rect,keep?tool:null);
+      const native=handMode?scabTool.start(touches[0],touches[1],rect,tool,keep)
+        :scabTool.start(touches[0],touches[1],rect,keep?tool:null);
       tool=fromTweezersPose(kind,native,tool);
       if(active && keep) {
         // A replacement finger repositions the grip immediately; its arrival
@@ -246,7 +249,8 @@ export async function startActivity({
     }
     const continued=!!scabTool && !!previous && touches.length===1 &&
       (previous.touches.length===2 || previous.continued) && isToolClosed(tool);
-    binding={touches,slots,base:tool,continued,moveSingle:!!active || continued};
+    if(handMode && touches.length===1)scabTool.start(...tool.handles,rect,tool,true);
+    binding={touches,slots,base:tool,continued,moveSingle:handMode || !!active || continued};
   }
   function moveTool(now) {
     if(!binding || !tool)return;

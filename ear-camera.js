@@ -170,7 +170,7 @@ export function createEarField(canvas,stage,photos,paintPiece,paintTool) {
     return waxPose(m,sizing*approach,tool?tool.x:at.x*w,tool?tool.y:at.y*h,p,held);
   }
   function hitDistance(i,tip,p=0,chipped=false){
-    if(visibility(i)<.50)return Infinity;
+    if(visibility(i)<.05)return Infinity;
     const pose=poseFor(i,p,chipped),m=geom[i];
     return m.plug?plugHit(m,pose,tip,chipped,sizing):waxHitDistance(pose,tip,chipped,sizing);
   }
@@ -201,7 +201,7 @@ export function createEarField(canvas,stage,photos,paintPiece,paintTool) {
     if(entry>0&&canal<1){ctx.save();ctx.globalAlpha=entry;paintPlate(ctx,photos.entry,views.entry,w,h);ctx.restore();}
     if(canal>0){ctx.save();ctx.globalAlpha=canal;paintPlate(ctx,photos.canal,views.canal,w,h);ctx.restore();}
     for(const i of drawOrder){
-      const alpha=visibility(i);if(alpha<.005)continue;
+      const alpha=visibility(i);if(alpha<.05)continue;
       const a=frame.active?.index===i?frame.active:null, chip=!!frame.chipped?.[i],p=frame.progress?.[i]||0;
       ctx.save();ctx.globalAlpha=alpha;
       if(a?.detached&&frame.tool){

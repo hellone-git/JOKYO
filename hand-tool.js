@@ -11,14 +11,16 @@ function softenedBase(image,name) {
   canvas.width=image.naturalWidth;canvas.height=image.naturalHeight;
   const pen=canvas.getContext('2d');
   pen.drawImage(image,0,0);
-  // Fade only the wrist end of the cutout; retain the photographed contact
-  // pixel and nail. This keeps the floating tool free of rectangular cut ends.
+  // Keep only the distal fingertip, at its existing size. Fade before the first
+  // joint so neither finger shafts nor the hand obscure the specimen.
   pen.globalCompositeOperation='destination-in';
   const fade=pen.createLinearGradient(0,0,canvas.width,0);
   if(name==='thumb'){
-    fade.addColorStop(0,'transparent');fade.addColorStop(.42,'#000');fade.addColorStop(1,'#000');
+    fade.addColorStop(0,'transparent');fade.addColorStop(.64,'transparent');
+    fade.addColorStop(.82,'#000');fade.addColorStop(1,'#000');
   }else{
-    fade.addColorStop(0,'#000');fade.addColorStop(.58,'#000');fade.addColorStop(1,'transparent');
+    fade.addColorStop(0,'#000');fade.addColorStop(.13,'#000');
+    fade.addColorStop(.25,'transparent');fade.addColorStop(1,'transparent');
   }
   pen.fillStyle=fade;pen.fillRect(0,0,canvas.width,canvas.height);
   cutouts.set(image,canvas);return canvas;
