@@ -28,9 +28,10 @@ function softenedBase(image,name) {
 
 export function drawRightHand(ctx,tool,images) {
   if(!tool?.jawTips || !images?.thumb || !images?.index)return;
-  const scale=tool.scale??1;
+  const scale=2*(tool.scale??1);
   // Calibrated against the alpha silhouettes at these fixed widths/angles:
   // the opposing pads first touch 11px behind the photographed tip centers.
+  // Double the complete silhouette and its registration offsets together.
   // Keep the index horizontal above the thumb, as in a right-hand side pinch.
   for(const [name,slot] of [['index',1],['thumb',0]]){
     const pad=digits[name],image=images[name],tip=tool.jawTips[slot];

@@ -20,9 +20,10 @@ export function fromTweezersPose(kind,pose,model) {
   const hand=appearance==='right-hand',scale=model.scale??1;
   // Once the pads meet, further squeezing cannot push one photograph through
   // the other. The zero visible gap is also the grasp trigger.
-  const gap=hand?Math.max(0,28*scale*metalGap/jawGapForSpacing(MAX_SPACING)-.8*scale):metalGap;
+  const gap=hand?(pose.handGap??Math.max(0,28*scale*metalGap/jawGapForSpacing(MAX_SPACING)-.8*scale)):metalGap;
   const nx=hand?0:Math.cos(pose.rotation),ny=hand?-1:Math.sin(pose.rotation);
-  const jawTips=[point(pose.x-nx*gap/2,pose.y-ny*gap/2),point(pose.x+nx*gap/2,pose.y+ny*gap/2)];
+  const jawTips=hand&&pose.handOffsets?pose.handOffsets.map(p=>point(pose.x+p.x,pose.y+p.y)):
+    [point(pose.x-nx*gap/2,pose.y-ny*gap/2),point(pose.x+nx*gap/2,pose.y+ny*gap/2)];
   const center=mid(...pose.contacts);
   return {...model,...pose,kind,appearance,angle,gap,span:pose.rawSpacing,center,midX:center.x,midY:center.y,
     handles:pose.contacts,jawTips,hitPadding:hand?12*scale:0};
@@ -39,7 +40,9 @@ function restingTweezers(kind,width,height,target,leftHanded,scale) {
   const half=Math.min(REST_SPACING/2,Math.hypot(roomX,roomY));
   const dx=Math.min(roomX,half,Math.max(half*Math.SQRT1_2,Math.sqrt(Math.max(0,half*half-roomY*roomY))));
   const dy=sign*Math.sqrt(Math.max(0,half*half-dx*dx));
-  const handles=[point(center.x-dx,center.y+dy),point(center.x+dx,center.y-dy)];
+  const handles=ACTIVITY_TOOL_APPEARANCE==='right-hand'?
+    [point(center.x,center.y+half),point(center.x,center.y-half)]:
+    [point(center.x-dx,center.y+dy),point(center.x+dx,center.y-dy)];
   const spacing=Math.max(CLOSED_SPACING,2*half);
   return fromTweezersPose(kind,{x,y,rotation,reach:offset/Math.SQRT1_2,spacing,rawSpacing:2*half,
     grip:gripForSpacing(spacing),contacts:handles},{leftHanded,scale,width,height,restSpan:REST_SPACING,closeSpan:CLOSED_SPACING});

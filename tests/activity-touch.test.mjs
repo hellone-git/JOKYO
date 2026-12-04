@@ -157,11 +157,11 @@ test('fingers catch near misses only on visible contact and still reject distant
       try{
         if(kind==='ear')game.setDepth(art.depth);
         const start=getIdleTool(kind,390,700,tip);
-        const pair=span=>[offset(model.center,-span/2,0),offset(model.center,span/2,0)];
-        canvas.pair('down',[offset(start.center,-77,0),offset(start.center,77,0)]);
-        canvas.pair('move',pair(154));canvas.pair('move',pair(CLOSED_SPACING+8));
+        const pair=span=>[offset(model.center,0,span/2),offset(model.center,0,-span/2)];
+        canvas.pair('down',[offset(start.center,0,77),offset(start.center,0,-77)]);
+        canvas.pair('move',pair(154));canvas.pair('move',pair(154-start.gap+1));
         assert.equal(statuses.filter(s=>s.includes('つまみました')).length,0,'a visible gap cannot catch');
-        canvas.pair('move',pair(CLOSED_SPACING+4));
+        canvas.pair('move',pair(154-start.gap-.01));
         assert.equal(statuses.filter(s=>s.includes('つまみました')).length,expected,kind+' catches when pads first meet');
         canvas.pair('move',pair(2));
         assert.equal(statuses.filter(s=>s.includes('つまみました')).length,expected,'squeezing further does not catch twice');
@@ -714,16 +714,15 @@ test('the scab spring keeps wax across a merged and rebound touch, then drops it
   }finally{game.destroy();}
 });
 
-test('closing just one finger keeps the visible hand on an ear flake or a hair',async t=>{
+test('one moving finger can close against the other fingertip on an ear flake or hair',async t=>{
   const canvas=setup(t),tick=animationClock(t);
   for(const kind of ['hair','ear']){
     const stage=ACTIVITY_STAGES[kind][0],art=await createActivityArt(kind,canvas,stage);
     if(kind==='ear')art.setDepth(art.depthStops[0]);
     const at=point(canvas,art.getGripPoint(0));
-    const {center}=getIdleTool(kind,canvas.clientWidth,canvas.clientHeight,at);
-    const side=center.x<canvas.clientWidth/2?1:-1;
-    const fixed=offset(center,-side*32,0),moving=offset(center,side*115,0);
-    const closed=offset(center,side*32,0);
+    const model=getIdleTool(kind,canvas.clientWidth,canvas.clientHeight,at);
+    const fixed={x:220,y:400},moving={x:220,y:554};
+    const closed=offset(moving,0,-model.gap-.01);
     const statuses=[];
     const game=await startActivity({kind,stage,canvas,vibrate:noop,onStatus:s=>statuses.push(s)});
     try{
@@ -731,7 +730,7 @@ test('closing just one finger keeps the visible hand on an ear flake or a hair',
       canvas.send('down',2,fixed);canvas.send('down',3,moving);tick(1);
       assert.ok(!statuses.some(s=>s.includes('つまみました')));
       canvas.send('move',3,closed);tick(1);
-      assert.ok(statuses.some(s=>s.includes('つまみました')),kind+' must keep the grip on the specimen');
+      assert.ok(statuses.some(s=>s.includes('つまみました')),kind+' must grasp when the pads meet');
     }finally{game.destroy();}
   }
 });
@@ -750,7 +749,7 @@ test('stage two visible wax at an intermediate depth can be pinched with one mov
   const game=await startActivity({kind,stage,canvas,saved,vibrate:noop,
     onStatus:s=>statuses.push(s),onSave:(s,items)=>{snapshot=s;parts.push(...items);}});
   try{
-    const fixed={x:200,y:420},moving={x:354,y:420},closed={x:264,y:420};
+    const fixed={x:200,y:420},moving={x:200,y:574},closed=offset(moving,0,-model.gap-.01);
     canvas.send('down',1,fixed);canvas.send('down',2,moving);tick(1);
     canvas.send('move',2,closed);tick(1);
     assert.ok(statuses.some(s=>s.includes('つまみました')));

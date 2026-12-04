@@ -242,14 +242,12 @@ export async function startActivity({
         :scabTool.start(touches[0],touches[1],rect,keep?tool:null);
       tool=fromTweezersPose(kind,native,tool);
       if(active && keep) {
-        // A replacement finger repositions the grip immediately; its arrival
-        // alone does not pull a root or peel a strip from the skin.
+        // Replacing a finger alone must not pull a root or peel skin.
         active.inputOffset={x:active.point.x-tool.x,y:active.point.y-tool.y};
       }
     }
     const continued=!!scabTool && !!previous && touches.length===1 &&
       (previous.touches.length===2 || previous.continued) && isToolClosed(tool);
-    if(handMode && touches.length===1)scabTool.start(...tool.handles,rect,tool,true);
     binding={touches,slots,base:tool,continued,moveSingle:handMode || !!active || continued};
   }
   function moveTool(now) {
@@ -269,6 +267,7 @@ export async function startActivity({
     }
     if(scabTool){
       if(current.length===2)tool=fromTweezersPose(kind,scabTool.pose(...current,rect),base);
+      else if(handMode && binding.moveSingle)tool=shiftTool(base,p.x-u.x,p.y-u.y);
       else if(binding.moveSingle){
         const handles=base.handles.map(tip=>plus(tip,p.x-u.x,p.y-u.y));
         tool=fromTweezersPose(kind,scabTool.pose(...handles,rect),base);
