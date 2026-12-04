@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {getIdleTool, matchHandles, positionPads, positionTool, shiftTool, aimAtContact, drawActivityTool} from '../activity-tool.js';
-import {CLOSED_SPACING, createToolGesture, createTweezersControl, drawTweezers, jawGapForSpacing}
+import {CLOSED_SPACING, MAX_SPACING, createToolGesture, createTweezersControl, drawTweezers, jawGapForSpacing}
   from '../tweezers.js';
 
 function close(actual, expected) {
@@ -25,7 +25,7 @@ test('the shared scab tweezers reach and register at phone edges on all metal-to
         registeredGrip(model,...model.handles);
         assert.deepEqual(matchHandles([model.handles[1],model.handles[0]],model.handles),[1,0]);
         close(model.spacing,expected.spacing);close(model.rotation,expected.rotation);
-        assert(model.handles.every(p=>p.x>=0 && p.y>=0 && p.x<=width && p.y<=height));
+        close(model.reach,78);
         for(const span of [68,CLOSED_SPACING,110,154])for(const twist of [0,1.5,3.3]){
           const dx=Math.cos(twist)*span/2,dy=Math.sin(twist)*span/2;
           const handles=[{x:width*.5-dx,y:height*.54-dy},{x:width*.5+dx,y:height*.54+dy}];
@@ -64,7 +64,7 @@ test('asymmetric pinches and returning contacts center on the measured pair with
   }
 });
 
-test('all three tool paths draw the same cached solid as the original scab tweezers',t=>{
+test('all metal-tool stages draw the same slender solid without stretching to follow the fingers',t=>{
   const noop=()=>{}, grad=()=>({addColorStop:noop});
   const context=new Proxy({createLinearGradient:grad,getTransform:()=>({a:1,b:0})},
     {get:(o,k)=>k in o?o[k]:noop});
@@ -82,6 +82,15 @@ test('all three tool paths draw the same cached solid as the original scab tweez
     drawActivityTool(out,model);drawTweezers(out,model);
     assert.equal(calls.length,2);
     assert.equal(calls[0][0],calls[1][0]);assert.deepEqual(calls[0].slice(1),calls[1].slice(1));
+    const open={...model,rotation:0,spacing:MAX_SPACING};
+    drawActivityTool(out,open);
+    const original=calls.at(-1).slice(1);
+    // These include the shadow and cache padding, not just the steel. Even at
+    // maximum opening the half-size tool must remain narrow and about 150px long.
+    assert(calls.at(-1)[7]<40,'wide fingers must not spread the handles');
+    assert(calls.at(-1)[8]>140 && calls.at(-1)[8]<180);
+    drawActivityTool(out,{...open,reach:780,contacts:[{x:-400,y:900},{x:900,y:900}]});
+    assert.deepEqual(calls.at(-1).slice(1),original,'tension and remote contacts must not stretch the solid');
   }
 });
 

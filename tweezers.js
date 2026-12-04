@@ -3,7 +3,8 @@
 export const CLOSED_SPACING = 2 * 96 / 2.54;
 export const REST_SPACING = 154;
 export const MAX_SPACING = 189;
-export const FINGER_OFFSET = 156;
+export const TOOL_SCALE = .5;
+export const FINGER_OFFSET = 156 * TOOL_SCALE;
 export const TOOL_ANGLE = -Math.PI / 4;
 const diagonalOffset = FINGER_OFFSET * Math.SQRT1_2;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -18,7 +19,7 @@ function openingFraction(spacing) {
 }
 
 export function jawGapForSpacing(spacing) {
-  return 37*openingFraction(spacing);
+  return 24*TOOL_SCALE*openingFraction(spacing);
 }
 
 export function gripForSpacing(spacing) {
@@ -34,25 +35,22 @@ export function createToolGesture(leftHanded=false) {
   function resume(rawSpan, spacing) {
     openingOffset=spacing<=CLOSED_SPACING ? Math.max(0,rawSpan-CLOSED_SPACING) : rawSpan-spacing;
   }
-  function pose(a,b,bounds) {
+  function pose(a,b) {
     const rawSpacing=Math.hypot(b.x-a.x,b.y-a.y);
     // Calibrate only when the initial finger spacing is wider than the spring.
     if(openingOffset===null)openingOffset=Math.max(0,rawSpacing-MAX_SPACING);
     const spacing=clamp(rawSpacing-openingOffset,CLOSED_SPACING,MAX_SPACING);
     const midX=(a.x+b.x)*.5,midY=(a.y+b.y)*.5;
-    // Clamp the jaw reach at an edge, never the measured handle midpoint.
-    // Pointer capture can deliver positions just outside the play field.
-    const nearSide=bounds?(leftHanded?bounds.width-midX:midX):diagonalOffset;
-    const farSide=bounds?bounds.width-nearSide:diagonalOffset;
-    const offset=bounds?Math.max(0,Math.min(diagonalOffset,nearSide,midY,2*farSide,2*(bounds.height-midY))):diagonalOffset;
-    return {x:midX+direction*offset,y:midY-offset,midX,midY,spacing,rawSpacing,reach:offset/Math.SQRT1_2,
+    // Keep a fixed reach everywhere, including beyond the canvas under pointer
+    // capture, so translating both fingers always translates the tip 1:1.
+    return {x:midX+direction*diagonalOffset,y:midY-diagonalOffset,midX,midY,spacing,rawSpacing,reach:FINGER_OFFSET,
             rotation:direction*Math.PI/4,grip:gripForSpacing(spacing),contacts:[a,b]};
   }
   return {pose,reset,resume};
 }
 
-// Retouching calibrates only the spring. The serrated grip always tracks
-// the current contacts, including a pinch with one finger held still.
+// Retouching calibrates only the spring. The tool follows the contact midpoint;
+// individual contact positions do not set the width of the metal handles.
 export function createTweezersControl(leftHanded=false) {
   const gesture=createToolGesture(leftHanded);
   function start(a,b,bounds,previous){
@@ -133,42 +131,38 @@ function metalLight(n,material) {
   if(material===6)value-=26;
   if(material===4)value+=30;
   if(!broad&&material!==0)value+=15+12*Math.pow(1-Math.max(0,incidence),3);
-  return {value,warm:lerp(13.4,-6.4,sky),incidence};
+  return {value,warm:lerp(2.4,-2.8,sky),incidence};
 }
 
-function shoulderRadius(spacing,resting) {
-  if(resting)return 21;
-  // The pads span several centimetres on the glass. Only the change in pad
-  // spacing opens the sprung steel; a closed instrument retains its narrow body.
-  const change=spacing-CLOSED_SPACING;
-  return 19.8 + Math.max(0,change)*.21;
+function shoulderRadius(spacing) {
+  // A small, bounded spring flex, independent of the distance to either finger.
+  return 3.2 + 2.4*openingFraction(spacing);
 }
 
-function solidGeometry(spacing,reach,rotation,resting) {
+function solidGeometry(spacing,reach,rotation) {
   const c=Math.cos(rotation),s=Math.sin(rotation);
   const qx=c*viewX+s*viewY,qy=-s*viewX+c*viewY;
-  const half=shoulderRadius(spacing,resting);
-  const gap=jawGapForSpacing(spacing)*(resting?.17:1);
-  const heelRadius=resting?half*.67:clamp(14.2+(spacing-CLOSED_SPACING)*.022,11.7,17);
-  // Moving the contact band toward the jaws does not shorten the actual steel.
-  // Only a grip at the edge of the screen compresses the front projection.
-  const tailLength=(resting?301:295)-FINGER_OFFSET;
-  const height=resting?33.4:28.3;
-  const gauge=1.63;
+  const half=shoulderRadius(spacing);
+  const gap=jawGapForSpacing(spacing)/TOOL_SCALE;
+  const heelRadius=2;
+  // Geometry stays in original model units; rendering scales the whole solid.
+  const tailLength=295-FINGER_OFFSET/TOOL_SCALE;
+  const height=18;
+  const gauge=1.2;
   const stations=[];
   const front=(side,t)=>{
     const root=gap*.5+.17;
-    return {x:side*bezier(root,root+(half-root)*.28,half,half,t),
-      y:bezier(0,reach*.28,reach*.68,reach,t), f:t, a:t*reach,
-      height:height*(.018+.982*(1-Math.pow(1-t,1.65))),
-      rise:.22+(reach*.075+5.8)*t,
-      gauge:gauge*(.11+.89*smooth(t*2.4)),roll:side*(-.21+.20*t)};
+    return {x:side*bezier(root,lerp(root,half,.34),lerp(root,half,.72),half,t),
+      y:reach*t, f:t, a:t*reach,
+      height:lerp(2.4,height,smooth(t*1.65)),
+      rise:.22+12*t,
+      gauge:gauge*(.14+.86*smooth(t*2.4)),roll:0};
   };
   const back=(side,t)=>({
-    x:side*bezier(half,Math.max(heelRadius+.7,half),lerp(half,heelRadius,.55),heelRadius,t),
+    x:side*lerp(half,heelRadius,t),
     y:reach+tailLength*t,f:1+t,a:reach+tailLength*t,
-    height:height*(1-.12*smooth(t)),rise:reach*.075+6.02+7*smooth(t),
-    gauge,roll:side*(-.02+.15*Math.sin(Math.PI*t))*(1-t)
+    height,rise:12.22+4*t,
+    gauge,roll:0
   });
   const left=[],right=[];
   for(const [side,arm] of [[-1,left],[1,right]]){
@@ -184,7 +178,7 @@ function solidGeometry(spacing,reach,rotation,resting) {
   }
   stations.push(...right.reverse());
   // Construct 3D sections about the prescribed on-screen central curve.
-  // Inverting the camera shear at the center keeps both grip faces on the fingers.
+  // Inverting camera shear keeps the centerline aligned with the jaw hit test.
   for(let i=0;i<stations.length;i++){
     const p=stations[i],prev=stations[Math.max(0,i-1)],next=stations[Math.min(stations.length-1,i+1)];
     let tx=next.x-prev.x-qx*(next.rise-prev.rise);
@@ -293,7 +287,7 @@ function renderMetal(ctx,geo) {
     if(j!==2||!Number.isFinite(p.a+q.a)||Math.abs(q.a-p.a)<.001)continue;
     // Recessed transverse grooves, cut into the broad metal and stopping at
     // both bevels. Their two small facets catch different amounts of light.
-    for(let k=-6;k<=6;k++){
+    for(let k=-4;k<=23;k++){
       const pos=reach+k*3.16,frac=(pos-p.a)/(q.a-p.a);
       if(frac<0||frac>=1)continue;
       const f2=f=>clamp(f,0,1);
@@ -336,8 +330,10 @@ export function drawTweezers(ctx,pose) {
   if(!pose||!Number.isFinite(pose.x+pose.y))return;
   const rest=!!pose.atRest;
   const spacing=clamp(pose.spacing??CLOSED_SPACING,CLOSED_SPACING,MAX_SPACING);
-  const angle=pose.rotation??TOOL_ANGLE,reach=Math.max(0,pose.reach??FINGER_OFFSET);
-  const scale=clamp(pose.displayScale??1,.15,2.5);
+  // Resistance can move the visible jaw away from the input. Pivot at that jaw
+  // without stretching the steel back toward the fingers.
+  const angle=pose.rotation??TOOL_ANGLE,reach=FINGER_OFFSET/TOOL_SCALE;
+  const scale=TOOL_SCALE*clamp(pose.displayScale??1,.15,2.5);
   const density=clamp(Math.hypot(ctx.getTransform().a,ctx.getTransform().b)||1,1,1.75);
   let stamp=cachedTool.get(ctx);
   if(!stamp){stamp={};cachedTool.set(ctx,stamp);}

@@ -19,9 +19,9 @@ export function fromTweezersPose(kind,pose,model) {
 
 function restingTweezers(kind,width,height,target,leftHanded,scale) {
   const {x,y}=target, rotation=leftHanded?-TOOL_ANGLE:TOOL_ANGLE, sign=leftHanded?-1:1;
-  // Invert the original screen-edge projection so the first jaws meet the
-  // indicated specimen even on a short or narrow play field.
-  const offset=Math.max(0,Math.min(FINGER_OFFSET*Math.SQRT1_2,2*(leftHanded?x:width-x)/3,2*(height-y)/3));
+  // Use the same fixed reach as the gesture, so grabbing the idle tool does
+  // not change the tip position. Canvas edges never alter the tool geometry.
+  const offset=FINGER_OFFSET*Math.SQRT1_2;
   const center=point(x+sign*offset,y+offset), margin=3;
   const roomX=Math.max(0,Math.min(center.x,width-center.x)-margin);
   const roomY=Math.max(0,Math.min(center.y,height-center.y)-margin);
@@ -35,7 +35,7 @@ function restingTweezers(kind,width,height,target,leftHanded,scale) {
 }
 
 // A specimen can pull back on the jaws while both fingers continue moving.
-// Keep the serrated cross-section centered on the fingers as the steel pivots.
+// Aim toward the contact midpoint; drawing preserves the rigid tool's length.
 export function aimAtContact(tool,contact) {
   const dx=tool.center.x-contact.x,dy=tool.center.y-contact.y;
   const reach=Math.hypot(dx,dy);

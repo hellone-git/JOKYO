@@ -25,7 +25,8 @@ test('normal pinches close at the fixed spacing, open when loosened and stay ful
     g.pose(...pair(280));
     close(g.pose(...pair(CLOSED_SPACING)).grip,1);
   }
-  close(CLOSED_SPACING*2.54/96,2);assert.equal(FINGER_OFFSET,156);assert.equal(MAX_SPACING,189);
+  close(CLOSED_SPACING*2.54/96,2);assert.equal(FINGER_OFFSET,78);assert.equal(MAX_SPACING,189);
+  close(jawGapForSpacing(MAX_SPACING),12);
 });
 
 test('only over-wide placement starts at the opening stop and responds to the very first inward movement',()=>{
@@ -48,7 +49,7 @@ test('only over-wide placement starts at the opening stop and responds to the ve
   }
 });
 
-test('the tip stays 156 CSS px diagonally upper-left as either finger order twists through two revolutions',()=>{
+test('the half-size tip stays 78 CSS px diagonally upper-left as either finger order twists through two revolutions',()=>{
   const g=createToolGesture(),offset=FINGER_OFFSET*Math.SQRT1_2;
   close(TOOL_ANGLE,-Math.PI/4);
   for(const reverse of [false,true]){
@@ -74,22 +75,26 @@ test('crossing fingers, regripping and changing separation leave the diagonal ti
   }
 });
 
-test('the fixed diagonal shortens equally on each axis at the left and top screen edges',()=>{
-  const g=createToolGesture(),screen={width:390,height:640};
-  for(const [x,y] of [[65,10],[320,90],[65,565],[322,628],[190,295]]){
-    g.reset();
-    for(let deg=0;deg<=360;deg+=5){
-      const angle=radians(deg),p=g.pose(...pair(CLOSED_SPACING,angle,x,y),screen);
-      assert(p.x>=-1e-8 && p.x<=screen.width+1e-8);
-      assert(p.y>=-1e-8 && p.y<=screen.height+1e-8);
-      assert(p.reach>=0 && p.reach<=FINGER_OFFSET);
-      close(p.x-x,p.reach*Math.sin(p.rotation));
-      close(p.y-y,-p.reach*Math.cos(p.rotation));
+test('tip translation is 1:1 at every edge, across former edge thresholds and outside pointer capture',()=>{
+  for(const left of [false,true])for(const screen of [{width:390,height:640},{width:518,height:290}]){
+    const g=createToolGesture(left);
+    for(const [x,y] of [[20,10],[screen.width-20,90],[65,screen.height-10],[190,145],[-10,-20]]){
+      for(const [dx,dy] of [[10,0],[0,10],[-40,-50],[180,300]]){
+        for(const angle of [0,Math.PI/4,Math.PI]){
+          g.reset();
+          const before=g.pose(...pair(CLOSED_SPACING,angle,x,y),screen);
+          const after=g.pose(...pair(CLOSED_SPACING,angle,x+dx,y+dy),screen);
+          close(before.reach,78);close(after.reach,78);
+          close(after.x-before.x,dx);close(after.y-before.y,dy);
+          close(after.x-(x+dx),78*Math.sin(after.rotation));
+          close(after.y-(y+dy),-78*Math.cos(after.rotation));
+        }
+      }
     }
   }
 });
 
-test('left-handed geometry mirrors the touch midpoint and shortens on the right edge',()=>{
+test('left-handed geometry mirrors the touch midpoint with the same fixed reach',()=>{
   const screen={width:390,height:740};
   for(const x of [20,180,316,374]){
     const right=createToolGesture().pose(...pair(CLOSED_SPACING,0,screen.width-x,400),screen);
